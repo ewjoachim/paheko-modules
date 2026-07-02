@@ -44,7 +44,7 @@
 				<legend>Rechercher un chèque</legend>
 				<dl>
 					{{:input type="text" name="q" label="N° de chèque" default=$q}}
-					{{:input type="list" name="user" label="Adhérent" target="!users/selector.php" default=$_GET.user can_delete=true}}
+					{{:input type="list" name="user" label="Membre" target="!users/selector.php" default=$_GET.user can_delete=true}}
 				</dl>
 				<p class="submit">
 					{{:button type="submit" label="Rechercher" shape="search" class="main"}}
@@ -63,7 +63,7 @@
 				<strong>{{$month}}</strong>
 				{{:linkbutton href="index.html?month=%s"|args:$next label="Mois suivant" shape="right"}}
 				{{:linkbutton href="upcoming.html" label="Voir tous les mois à venir" shape="menu"}}
-				{{:linkbutton href="regularize.html" label="Chèques à régulariser" shape="alert"}}
+				{{:linkbutton href="to_record.html" label="Chèques à comptabiliser" shape="alert"}}
 			</p>
 
 			{{:include file="./_list.html" mode="month" month=$month q_like=null user_id=null show_month_col=false}}

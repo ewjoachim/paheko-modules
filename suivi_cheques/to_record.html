@@ -1,13 +1,14 @@
 {{* -*- brindille -*- *}}
 
-{{* Vue trésorier : passer les écritures d'impayé/remplacement.
-    Visible dès accounting/read (Ben peut suivre ce qui reste à traiter) ;
+{{* Vue trésorier : comptabiliser les chèques annulés (écriture crédit du compte
+    d'attente + débit des moyens de remplacement).
+    Visible dès accounting/read (on peut suivre ce qui reste à traiter) ;
     seul le bouton de génération d'écriture est réservé à accounting/write. *}}
 {{#restrict block=true section="accounting" level="read"}}{{/restrict}}
 
 {{:assign waiting_account=$module.config.waiting_account|or:"5112"}}
 
-{{:admin_header title="Chèques à régulariser" current="module_suivi_cheques"}}
+{{:admin_header title="Chèques à comptabiliser" current="module_suivi_cheques"}}
 
 {{#extension name="caisse"}}
 
@@ -23,7 +24,7 @@
 		<thead>
 			<tr>
 				<th>N° de chèque</th>
-				<th>Adhérent</th>
+				<th>Membre</th>
 				<th class="money">Montant</th>
 				<th>Motif</th>
 				<th class="actions"></th>
@@ -48,7 +49,7 @@
 				ORDER BY p.reference
 			}}
 				{{* Écriture pré-remplie : crédit 5112 (chèque annulé, tag IMP-) + débits de remplacement stockés *}}
-				{{:assign lbl="Chèque impayé n°%s"|args:$cheque_number|or:$payment_id}}
+				{{:assign lbl="Chèque annulé n°%s"|args:$cheque_number|or:$payment_id}}
 				{{:assign lbl_enc=$lbl|urlencode}}
 				{{:assign uid=$user_id|intval}}
 				{{:assign url="/admin/acc/transactions/new.php?t=0&_dialog&u[]=%d&r=IMP-%d&l=%s&ll[0][a]=%s&ll[0][c0]=%d&ll[0][l]=%s"|args:$uid:$payment_id:$lbl_enc:$waiting_account:$amount:$lbl_enc}}
@@ -76,7 +77,7 @@
 					</td>
 				</tr>
 			{{else}}
-				<tr><td colspan="5">Rien à régulariser.</td></tr>
+				<tr><td colspan="5">Rien à comptabiliser.</td></tr>
 			{{/select}}
 		</tbody>
 	</table>

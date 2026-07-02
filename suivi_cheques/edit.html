@@ -2,7 +2,7 @@
 
 {{* L'annulation n'écrit que dans les données du module (jamais en compta) :
     accessible à l'opérateur de caisse (accounting/read). La génération de
-    l'écriture est réservée au trésorier dans la vue « À régulariser ». *}}
+    l'écriture est réservée au trésorier dans la vue « Chèques à comptabiliser ». *}}
 {{#restrict block=true section="accounting" level="read"}}{{/restrict}}
 
 {{:assign pid=$_GET.payment|intval}}
@@ -86,15 +86,16 @@
 	<fieldset>
 		<legend>Annulation / remplacement</legend>
 		<dl>
-			{{:input type="checkbox" name="cancelled" value="1" label="Ne pas apporter ce chèque à la banque" default=$cur_cancelled}}
+			{{:input type="checkbox" name="cancelled" value="1" label="Chèque non encaissé" default=$cur_cancelled}}
 			{{:input type="text" name="reason" label="Motif" default=$cur_reason
 				help="Ex. : remplacé par CB, remplacé par un autre chèque, membre parti en cours d'année."}}
 		</dl>
 
 		<p class="help">
-			Si le chèque est annulé, en enregistrant on ouvre une écriture pré-remplie :
-			crédit du compte d'attente ({{$waiting_account}}), et un débit par moyen de remplacement ci-dessous.
-			Les montants sont libres (le remplacement peut différer) — l'écriture est à compléter/équilibrer avant validation.
+			En cochant « Chèque non encaissé », le chèque est retiré des remises à venir.
+			<strong>Aucune écriture comptable n'est générée ici</strong> : la comptabilité la passera ensuite
+			(les moyens de remplacement saisis ci-dessous servent à la pré-remplir — crédit du compte d'attente
+			{{$waiting_account}}, débit des moyens de remplacement).
 		</p>
 
 		<table class="list">

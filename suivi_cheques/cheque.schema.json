@@ -27,7 +27,7 @@
 		},
 		"correction_txn_id": {
 			"type": ["null", "integer"],
-			"description": "Optionnel : écriture d'impayé liée manuellement. Par défaut la vue la retrouve via le tag IMP-<payment_id>."
+			"description": "Optionnel : écriture de chèque annulé liée manuellement. Par défaut la vue la retrouve via le tag IMP-<payment_id>."
 		},
 		"replacements": {
 			"type": ["null", "array"],

@@ -5,20 +5,24 @@
 	  $mode           'month' (= :month) ou 'upcoming' (>= :month)
 	  $month          mois de référence, format YYYY-MM
 	  $q_like         motif LIKE sur le n° de chèque, ou null
-	  $user_id        filtre adhérent, ou null
+	  $user_id        filtre membre, ou null
 	  $show_month_col affiche la colonne « Mois prévu »
 	NB : le nom de table module_data_suivi_cheques doit correspondre au dossier du module.
 *}}
 {{:assign waiting_account=$module.config.waiting_account|or:"5112"}}
 {{:assign _n=0}}
 {{:assign _total=0}}
+{{* État pour les sous-totaux par mois (uniquement en vue multi-mois) *}}
+{{:assign cur_group=null}}
+{{:assign group_n=0}}
+{{:assign group_total=0}}
 
 <table class="list">
 	<thead>
 		<tr>
 			{{if $show_month_col}}<th>Mois prévu</th>{{/if}}
 			<th>N° de chèque</th>
-			<th>Adhérent</th>
+			<th>Membre</th>
 			<th class="money">Montant</th>
 			<th>Reçu le</th>
 			<th>État / notes</th>
@@ -67,9 +71,24 @@
 			:q=$q_like
 			:user_id=$user_id
 		}}
+			{{* Rupture de mois : sous-total du groupe précédent + en-tête du nouveau mois *}}
+			{{if $show_month_col && $planned_month !== $cur_group}}
+				{{if $cur_group !== null}}
+					<tr class="total">
+						<td colspan="7" class="money"><strong>Sous-total {{$cur_group}}</strong> : {{$group_n}} chèque(s) — {{$group_total|raw|money_currency}}</td>
+					</tr>
+				{{/if}}
+				<tr class="group"><td colspan="7"><strong>{{$planned_month}}</strong></td></tr>
+				{{:assign cur_group=$planned_month}}
+				{{:assign group_n=0}}
+				{{:assign group_total=0}}
+			{{/if}}
+
 			{{if !$cancelled}}
 				{{:assign _n="%d+1"|math:$_n}}
 				{{:assign _total="%d+%d"|math:$_total:$amount}}
+				{{:assign group_n="%d+1"|math:$group_n}}
+				{{:assign group_total="%d+%d"|math:$group_total:$amount}}
 			{{/if}}
 			<tr{{if $cancelled}} class="disabled"{{/if}}>
 				{{if $show_month_col}}<td>{{$planned_month}}</td>{{/if}}
@@ -88,15 +107,22 @@
 					{{if $notes}}<br /><small>{{$notes|escape|nl2br}}</small>{{/if}}
 				</td>
 				<td class="actions">
-					{{:linkbutton shape="edit" label="Modifier / régulariser" href="edit.html?payment=%d"|args:$payment_id target="_dialog"}}
+					{{:linkbutton shape="edit" label="Modifier / annuler" href="edit.html?payment=%d"|args:$payment_id target="_dialog"}}
 					{{if $cancelled && $correction_done}}
-						{{:linkbutton shape="check" label="Écriture d'impayé passée" href="!acc/transactions/details.php?id=%d"|args:$correction_txn_id}}
+						{{:linkbutton shape="check" label="Écriture passée" href="!acc/transactions/details.php?id=%d"|args:$correction_txn_id}}
 					{{/if}}
 				</td>
 			</tr>
 		{{else}}
 			<tr><td colspan="{{if $show_month_col}}7{{else}}6{{/if}}">Aucun chèque.</td></tr>
 		{{/select}}
+
+		{{* Sous-total du dernier mois (vue multi-mois) *}}
+		{{if $show_month_col && $cur_group !== null}}
+			<tr class="total">
+				<td colspan="7" class="money"><strong>Sous-total {{$cur_group}}</strong> : {{$group_n}} chèque(s) — {{$group_total|raw|money_currency}}</td>
+			</tr>
+		{{/if}}
 	</tbody>
 </table>
 
