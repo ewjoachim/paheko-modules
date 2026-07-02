@@ -1,0 +1,88 @@
+{{* -*- brindille -*- *}}
+
+{{* Vue trésorier : passer les écritures d'impayé/remplacement.
+    Visible dès accounting/read (Ben peut suivre ce qui reste à traiter) ;
+    seul le bouton de génération d'écriture est réservé à accounting/write. *}}
+{{#restrict block=true section="accounting" level="read"}}{{/restrict}}
+
+{{:assign waiting_account=$module.config.waiting_account|or:"5112"}}
+
+{{:admin_header title="Chèques à régulariser" current="module_suivi_cheques"}}
+
+{{#extension name="caisse"}}
+
+	<p class="actions">
+		{{:linkbutton href="index.html" label="Retour à la remise du mois" shape="left"}}
+	</p>
+	<p class="help">
+		Chèques annulés dont l'écriture n'a pas encore été passée. Le bouton ouvre une écriture
+		<strong>pré-remplie</strong> (crédit {{$waiting_account}} + débit des moyens de remplacement) — à compléter/équilibrer puis valider.
+	</p>
+
+	<table class="list">
+		<thead>
+			<tr>
+				<th>N° de chèque</th>
+				<th>Adhérent</th>
+				<th class="money">Montant</th>
+				<th>Motif</th>
+				<th class="actions"></th>
+			</tr>
+		</thead>
+		<tbody>
+			{{#select
+				p.id AS payment_id,
+				p.reference AS cheque_number,
+				p.amount AS amount,
+				t.user_id AS user_id
+				FROM plugin_pos_tabs_payments p
+				INNER JOIN plugin_pos_tabs t ON t.id = p.tab
+				INNER JOIN module_data_suivi_cheques mm
+					ON json_extract(mm.document, '$.type') = 'method_map'
+					AND CAST(json_extract(mm.document, '$.method_id') AS INT) = p.method
+				INNER JOIN module_data_suivi_cheques ov
+					ON json_extract(ov.document, '$.type') = 'cheque'
+					AND CAST(json_extract(ov.document, '$.payment_id') AS INT) = p.id
+					AND COALESCE(CAST(json_extract(ov.document, '$.cancelled') AS INT), 0) = 1
+				WHERE NOT EXISTS (SELECT 1 FROM acc_transactions atx WHERE atx.reference = 'IMP-' || p.id)
+				ORDER BY p.reference
+			}}
+				{{* Écriture pré-remplie : crédit 5112 (chèque annulé, tag IMP-) + débits de remplacement stockés *}}
+				{{:assign lbl="Chèque impayé n°%s"|args:$cheque_number|or:$payment_id}}
+				{{:assign lbl_enc=$lbl|urlencode}}
+				{{:assign uid=$user_id|intval}}
+				{{:assign url="/admin/acc/transactions/new.php?t=0&_dialog&u[]=%d&r=IMP-%d&l=%s&ll[0][a]=%s&ll[0][c0]=%d&ll[0][l]=%s"|args:$uid:$payment_id:$lbl_enc:$waiting_account:$amount:$lbl_enc}}
+				{{:assign i=1}}
+				{{:assign reason=null}}
+				{{#load type="cheque" key="pay-%d"|args:$payment_id}}
+					{{:assign reason=$reason}}
+					{{#foreach from=$replacements item="rep"}}
+						{{:assign frag="&ll[%d][a]=%s&ll[%d][d0]=%d&ll[%d][l]=%s"|args:$i:$rep.account:$i:$rep.amount:$i:$lbl_enc}}
+						{{:assign url="%s%s"|args:$url:$frag}}
+						{{:assign i="%d+1"|math:$i}}
+					{{/foreach}}
+				{{/load}}
+				<tr>
+					<td>{{$cheque_number|escape|or:'—'}}</td>
+					<td>{{if $user_id}}{{#users id=$user_id}}{{:link href="!users/details.php?id=%d"|args:$user_id label=$_name}}{{/users}}{{else}}—{{/if}}</td>
+					<td class="money">{{$amount|raw|money_currency}}</td>
+					<td>{{$reason|escape|or:'—'}}</td>
+					<td class="actions">
+						{{#restrict section="accounting" level="write"}}
+							{{:linkbutton shape="money" label="Générer l'écriture" target="_dialog" href=$url}}
+						{{else}}
+							<em class="help">à passer par la compta</em>
+						{{/restrict}}
+					</td>
+				</tr>
+			{{else}}
+				<tr><td colspan="5">Rien à régulariser.</td></tr>
+			{{/select}}
+		</tbody>
+	</table>
+
+{{else}}
+	<p class="block error">L'extension Caisse n'est pas active, ce module ne peut pas fonctionner.</p>
+{{/extension}}
+
+{{:admin_footer}}

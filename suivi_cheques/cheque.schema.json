@@ -29,6 +29,18 @@
 			"type": ["null", "integer"],
 			"description": "Optionnel : écriture d'impayé liée manuellement. Par défaut la vue la retrouve via le tag IMP-<payment_id>."
 		},
+		"replacements": {
+			"type": ["null", "array"],
+			"description": "Moyens de remplacement saisis par l'opérateur, utilisés pour pré-remplir l'écriture côté trésorier.",
+			"items": {
+				"type": "object",
+				"properties": {
+					"method_id": { "type": "integer" },
+					"account": { "type": ["null", "string"] },
+					"amount": { "type": "integer" }
+				}
+			}
+		},
 		"notes": {
 			"type": ["null", "string"]
 		}

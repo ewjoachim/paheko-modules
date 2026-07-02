@@ -1,6 +1,9 @@
 {{* -*- brindille -*- *}}
 
-{{#restrict block=true section="accounting" level="write"}}{{/restrict}}
+{{* L'annulation n'écrit que dans les données du module (jamais en compta) :
+    accessible à l'opérateur de caisse (accounting/read). La génération de
+    l'écriture est réservée au trésorier dans la vue « À régulariser ». *}}
+{{#restrict block=true section="accounting" level="read"}}{{/restrict}}
 
 {{:assign pid=$_GET.payment|intval}}
 {{:assign waiting_account=$module.config.waiting_account|or:"5112"}}
@@ -22,6 +25,26 @@
 		{{:error message="Paiement introuvable."}}
 	{{/if}}
 
+	{{* Construire le tableau des remplacements saisis (moyen + montant).
+	    Le compte comptable est résolu depuis la méthode et stocké, pour que
+	    le trésorier puisse pré-remplir l'écriture plus tard sans re-saisie. *}}
+	{{:assign replacements=null}}
+	{{:assign i=0}}
+	{{#foreach from=$_POST.repl_method key="k" item="mid"}}
+		{{:assign var="amt_raw" from="_POST.repl_amount.%s"|args:$k}}
+		{{:assign amt=$amt_raw|money_int}}
+		{{if $mid|intval > 0 && $amt > 0}}
+			{{:assign acct=null}}
+			{{#select account AS a FROM plugin_pos_methods WHERE id = :m LIMIT 1; :m=$mid|intval}}
+				{{:assign acct=$a}}
+			{{/select}}
+			{{:assign var="replacements[%d][method_id]"|args:$i value=$mid|intval}}
+			{{:assign var="replacements[%d][account]"|args:$i value=$acct}}
+			{{:assign var="replacements[%d][amount]"|args:$i value=$amt}}
+			{{:assign i="%d+1"|math:$i}}
+		{{/if}}
+	{{/foreach}}
+
 	{{:save type="cheque"
 		key="pay-%d"|args:$pid
 		validate_schema="./cheque.schema.json"
@@ -29,37 +52,11 @@
 		planned_month=$_POST.planned_month|trim|or:null
 		cancelled=$_POST.cancelled|intval
 		reason=$_POST.reason|trim|or:null
+		replacements=$replacements
 		notes=$_POST.notes|trim|or:null
 	}}
 
-	{{if $_POST.cancelled|intval}}
-		{{* On construit l'écriture d'impayé/remplacement pré-remplie et on y redirige.
-		    Ligne sûre = crédit du compte d'attente (le chèque annulé), taguée IMP-<id>.
-		    Lignes de remplacement = débit du compte de chaque moyen choisi (montants libres). *}}
-		{{:assign lbl="Chèque impayé n°%s"|args:$cheque_number|or:$pid}}
-		{{:assign lbl_enc=$lbl|urlencode}}
-		{{:assign uid=$user_id|intval}}
-		{{:assign url="/admin/acc/transactions/new.php?t=0&_dialog&u[]=%d&r=IMP-%d&l=%s&ll[0][a]=%s&ll[0][c0]=%d&ll[0][l]=%s"|args:$uid:$pid:$lbl_enc:$waiting_account:$amount:$lbl_enc}}
-
-		{{:assign i=1}}
-		{{#foreach from=$_POST.repl_method key="k" item="mid"}}
-			{{:assign var="amt_raw" from="_POST.repl_amount.%s"|args:$k}}
-			{{:assign amt=$amt_raw|money_int}}
-			{{if $mid|intval > 0 && $amt > 0}}
-				{{:assign acct=""}}
-				{{#select account AS a FROM plugin_pos_methods WHERE id = :m LIMIT 1; :m=$mid|intval}}
-					{{:assign acct=$a}}
-				{{/select}}
-				{{:assign frag="&ll[%d][a]=%s&ll[%d][d0]=%d&ll[%d][l]=%s"|args:$i:$acct:$i:$amt:$i:$lbl_enc}}
-				{{:assign url="%s%s"|args:$url:$frag}}
-				{{:assign i="%d+1"|math:$i}}
-			{{/if}}
-		{{/foreach}}
-
-		{{:redirect to=$url}}
-	{{else}}
-		{{:redirect to="index.html?saved=1"}}
-	{{/if}}
+	{{:redirect to="index.html?saved=1"}}
 {{/form}}
 
 {{* Overlay existant (valeurs par défaut du formulaire) *}}
