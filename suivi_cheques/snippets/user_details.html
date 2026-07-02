@@ -1,0 +1,77 @@
+{{* -*- brindille -*- *}}
+
+{{#extension name="caisse"}}
+	{{#select COUNT(*) AS n FROM module_data_suivi_cheques WHERE json_extract(document, '$.type') = 'method_map'}}
+		{{:assign configured=$n}}
+	{{/select}}
+
+	{{if $configured}}
+		{{#select
+			COUNT(*) AS cheques_count
+			FROM plugin_pos_tabs_payments p
+			INNER JOIN plugin_pos_tabs t ON t.id = p.tab
+			INNER JOIN module_data_suivi_cheques mm
+				ON json_extract(mm.document, '$.type') = 'method_map'
+				AND CAST(json_extract(mm.document, '$.method_id') AS INT) = p.method
+			WHERE t.user_id = :user_id;
+			:user_id=$user.id
+		}}
+			{{if $cheques_count > 0}}
+				<h2 class="ruler">Chèques</h2>
+
+				<table class="list">
+					<thead>
+						<tr>
+							<th>N° de chèque</th>
+							<th class="money">Montant</th>
+							<th>Reçu le</th>
+							<th>Mois prévu</th>
+							<th>État</th>
+							<th class="actions"></th>
+						</tr>
+					</thead>
+					<tbody>
+						{{#select
+							p.id AS payment_id,
+							p.reference AS cheque_number,
+							p.amount AS amount,
+							p.date AS received_date,
+							COALESCE(
+								json_extract(ov.document, '$.planned_month'),
+								printf('%04d-%02d',
+									CASE WHEN CAST(json_extract(mm.document, '$.month') AS INT) >= CAST(strftime('%m', p.date) AS INT)
+										THEN CAST(strftime('%Y', p.date) AS INT)
+										ELSE CAST(strftime('%Y', p.date) AS INT) + 1 END,
+									CAST(json_extract(mm.document, '$.month') AS INT))
+							) AS planned_month,
+							COALESCE(CAST(json_extract(ov.document, '$.cancelled') AS INT), 0) AS cancelled,
+							json_extract(ov.document, '$.reason') AS reason
+							FROM plugin_pos_tabs_payments p
+							INNER JOIN plugin_pos_tabs t ON t.id = p.tab
+							INNER JOIN module_data_suivi_cheques mm
+								ON json_extract(mm.document, '$.type') = 'method_map'
+								AND CAST(json_extract(mm.document, '$.method_id') AS INT) = p.method
+							LEFT JOIN module_data_suivi_cheques ov
+								ON json_extract(ov.document, '$.type') = 'cheque'
+								AND CAST(json_extract(ov.document, '$.payment_id') AS INT) = p.id
+							WHERE t.user_id = :user_id
+							ORDER BY planned_month DESC;
+							:user_id=$user.id
+						}}
+							<tr{{if $cancelled}} class="disabled"{{/if}}>
+								<td>{{$cheque_number|escape|or:'—'}}</td>
+								<td class="money">{{$amount|raw|money_currency}}</td>
+								<td>{{$received_date|date_short}}</td>
+								<td>{{$planned_month}}</td>
+								<td>{{if $cancelled}}{{:tag label="Annulé" color="grey"}} {{$reason|escape}}{{else}}À encaisser{{/if}}</td>
+								<td class="actions">
+									{{:linkbutton shape="edit" label="Modifier" href="%sedit.html?payment=%d"|args:$module.url:$payment_id target="_dialog"}}
+								</td>
+							</tr>
+						{{/select}}
+					</tbody>
+				</table>
+			{{/if}}
+		{{/select}}
+	{{/if}}
+{{/extension}}

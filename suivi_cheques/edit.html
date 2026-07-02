@@ -1,0 +1,135 @@
+{{* -*- brindille -*- *}}
+
+{{#restrict block=true section="accounting" level="write"}}{{/restrict}}
+
+{{:assign pid=$_GET.payment|intval}}
+{{:assign waiting_account=$module.config.waiting_account|or:"5112"}}
+
+{{* Infos du chèque (lecture caisse) — nécessaires aussi au submit pour bâtir l'écriture *}}
+{{:assign cheque_number=null amount=0 received_date=null user_id=null}}
+{{#select
+	p.reference AS cheque_number, p.amount AS amount, p.date AS received_date, t.user_id AS user_id
+	FROM plugin_pos_tabs_payments p
+	INNER JOIN plugin_pos_tabs t ON t.id = p.tab
+	WHERE p.id = :pid LIMIT 1;
+	:pid=$pid
+}}
+	{{:assign cheque_number=$cheque_number amount=$amount received_date=$received_date user_id=$user_id}}
+{{/select}}
+
+{{#form on="save"}}
+	{{if !$pid}}
+		{{:error message="Paiement introuvable."}}
+	{{/if}}
+
+	{{:save type="cheque"
+		key="pay-%d"|args:$pid
+		validate_schema="./cheque.schema.json"
+		payment_id=$pid
+		planned_month=$_POST.planned_month|trim|or:null
+		cancelled=$_POST.cancelled|intval
+		reason=$_POST.reason|trim|or:null
+		notes=$_POST.notes|trim|or:null
+	}}
+
+	{{if $_POST.cancelled|intval}}
+		{{* On construit l'écriture d'impayé/remplacement pré-remplie et on y redirige.
+		    Ligne sûre = crédit du compte d'attente (le chèque annulé), taguée IMP-<id>.
+		    Lignes de remplacement = débit du compte de chaque moyen choisi (montants libres). *}}
+		{{:assign lbl="Chèque impayé n°%s"|args:$cheque_number|or:$pid}}
+		{{:assign lbl_enc=$lbl|urlencode}}
+		{{:assign uid=$user_id|intval}}
+		{{:assign url="/admin/acc/transactions/new.php?t=0&_dialog&u[]=%d&r=IMP-%d&l=%s&ll[0][a]=%s&ll[0][c0]=%d&ll[0][l]=%s"|args:$uid:$pid:$lbl_enc:$waiting_account:$amount:$lbl_enc}}
+
+		{{:assign i=1}}
+		{{#foreach from=$_POST.repl_method key="k" item="mid"}}
+			{{:assign var="amt_raw" from="_POST.repl_amount.%s"|args:$k}}
+			{{:assign amt=$amt_raw|money_int}}
+			{{if $mid|intval > 0 && $amt > 0}}
+				{{:assign acct=""}}
+				{{#select account AS a FROM plugin_pos_methods WHERE id = :m LIMIT 1; :m=$mid|intval}}
+					{{:assign acct=$a}}
+				{{/select}}
+				{{:assign frag="&ll[%d][a]=%s&ll[%d][d0]=%d&ll[%d][l]=%s"|args:$i:$acct:$i:$amt:$i:$lbl_enc}}
+				{{:assign url="%s%s"|args:$url:$frag}}
+				{{:assign i="%d+1"|math:$i}}
+			{{/if}}
+		{{/foreach}}
+
+		{{:redirect to=$url}}
+	{{else}}
+		{{:redirect to="index.html?saved=1"}}
+	{{/if}}
+{{/form}}
+
+{{* Overlay existant (valeurs par défaut du formulaire) *}}
+{{:assign cur_month=null cur_cancelled=0 cur_reason=null cur_notes=null}}
+{{#load type="cheque" key="pay-%d"|args:$pid}}
+	{{:assign cur_month=$planned_month cur_cancelled=$cancelled cur_reason=$reason cur_notes=$notes}}
+{{/load}}
+
+{{:admin_header title="Chèque n°%s"|args:$cheque_number|or:$pid}}
+
+{{:form_errors}}
+
+<p class="help">
+	Montant : <strong>{{$amount|raw|money_currency}}</strong> — reçu le {{$received_date|date_short}}
+	{{if $user_id}}— {{#users id=$user_id}}{{$_name}}{{/users}}{{/if}}
+</p>
+
+<form method="post" action="">
+	<fieldset>
+		<legend>Encaissement</legend>
+		<dl>
+			{{:input type="text" name="planned_month" label="Mois d'encaissement forcé (YYYY-MM)" default=$cur_month
+				help="Laisser vide pour utiliser le mois déduit du moyen de paiement."}}
+		</dl>
+	</fieldset>
+
+	<fieldset>
+		<legend>Annulation / remplacement</legend>
+		<dl>
+			{{:input type="checkbox" name="cancelled" value="1" label="Ne pas apporter ce chèque à la banque" default=$cur_cancelled}}
+			{{:input type="text" name="reason" label="Motif" default=$cur_reason
+				help="Ex. : remplacé par CB, remplacé par un autre chèque, membre parti en cours d'année."}}
+		</dl>
+
+		<p class="help">
+			Si le chèque est annulé, en enregistrant on ouvre une écriture pré-remplie :
+			crédit du compte d'attente ({{$waiting_account}}), et un débit par moyen de remplacement ci-dessous.
+			Les montants sont libres (le remplacement peut différer) — l'écriture est à compléter/équilibrer avant validation.
+		</p>
+
+		<table class="list">
+			<thead><tr><th>Remplacé par (moyen)</th><th>Montant</th></tr></thead>
+			<tbody>
+				{{#foreach count=3}}
+					<tr>
+						<td>
+							<select name="repl_method[]">
+								<option value="0">— (aucun) —</option>
+								{{#select id, name FROM plugin_pos_methods WHERE enabled = 1 ORDER BY name}}
+									<option value="{{$id}}">{{$name|escape}}</option>
+								{{/select}}
+							</select>
+						</td>
+						<td><input type="text" name="repl_amount[]" placeholder="0,00" size="8" /></td>
+					</tr>
+				{{/foreach}}
+			</tbody>
+		</table>
+	</fieldset>
+
+	<fieldset>
+		<legend>Notes</legend>
+		<dl>
+			{{:input type="textarea" name="notes" label="Notes libres" default=$cur_notes}}
+		</dl>
+	</fieldset>
+
+	<p class="submit">
+		{{:button type="submit" name="save" label="Enregistrer" shape="right" class="main"}}
+	</p>
+</form>
+
+{{:admin_footer}}
