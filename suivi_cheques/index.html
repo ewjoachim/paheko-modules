@@ -63,7 +63,7 @@
 				<strong>{{$month}}</strong>
 				{{:linkbutton href="index.html?month=%s"|args:$next label="Mois suivant" shape="right"}}
 				{{:linkbutton href="upcoming.html" label="Voir tous les mois à venir" shape="menu"}}
-				{{:linkbutton href="a_regulariser.html" label="Chèques à régulariser" shape="alert"}}
+				{{:linkbutton href="regularize.html" label="Chèques à régulariser" shape="alert"}}
 			</p>
 
 			{{:include file="./_list.html" mode="month" month=$month q_like=null user_id=null show_month_col=false}}
