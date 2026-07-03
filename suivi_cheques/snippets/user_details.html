@@ -1,6 +1,7 @@
 {{* -*- brindille -*- *}}
 
 {{#extension name="caisse"}}
+	{{:assign waiting_account=$module.config.waiting_account|or:"5112"}}
 	{{#select COUNT(*) AS n FROM module_data_suivi_cheques WHERE json_extract(document, '$.type') = 'method_map'}}
 		{{:assign configured=$n}}
 	{{/select}}
@@ -45,7 +46,19 @@
 									CAST(json_extract(mm.document, '$.month') AS INT))
 							) AS planned_month,
 							COALESCE(CAST(json_extract(ov.document, '$.cancelled') AS INT), 0) AS cancelled,
-							json_extract(ov.document, '$.reason') AS reason
+							json_extract(ov.document, '$.reason') AS reason,
+							(SELECT dl.id FROM acc_transactions_lines dl
+								INNER JOIN acc_transactions dt ON dt.id = dl.id_transaction
+								INNER JOIN acc_accounts da ON da.id = dl.id_account
+								WHERE dt.reference = 'POS-SESSION-' || t.session
+									AND da.code = :waiting AND dl.reference = p.reference AND dl.credit = 0
+								LIMIT 1) AS deposit_line_id,
+							(SELECT (dl.status & 4) FROM acc_transactions_lines dl
+								INNER JOIN acc_transactions dt ON dt.id = dl.id_transaction
+								INNER JOIN acc_accounts da ON da.id = dl.id_account
+								WHERE dt.reference = 'POS-SESSION-' || t.session
+									AND da.code = :waiting AND dl.reference = p.reference AND dl.credit = 0
+								LIMIT 1) AS deposited
 							FROM plugin_pos_tabs_payments p
 							INNER JOIN plugin_pos_tabs t ON t.id = p.tab
 							INNER JOIN module_data_suivi_cheques mm
@@ -57,13 +70,19 @@
 							WHERE t.user_id = :user_id
 							ORDER BY planned_month DESC;
 							:user_id=$user.id
+							:waiting=$waiting_account
 						}}
 							<tr{{if $cancelled}} class="disabled"{{/if}}>
 								<td>{{$cheque_number|escape|or:'—'}}</td>
 								<td class="money">{{$amount|raw|money_currency}}</td>
 								<td>{{$received_date|date_short}}</td>
 								<td>{{$planned_month}}</td>
-								<td>{{if $cancelled}}{{:tag label="Annulé" color="grey"}} {{$reason|escape}}{{else}}À encaisser{{/if}}</td>
+								<td>
+									{{if $cancelled}}{{:tag label="Annulé" color="grey"}} {{$reason|escape}}
+									{{elseif $deposit_line_id === null}}<small class="help">pas encore en compta</small>
+									{{elseif $deposited}}{{:tag label="Déposé" color="darkgreen"}}
+									{{else}}{{:tag label="À déposer" color="darkorange"}}{{/if}}
+								</td>
 								<td class="actions">
 									{{:linkbutton shape="edit" label="Modifier" href="%sedit.html?payment=%d"|args:$module.url:$payment_id target="_dialog"}}
 								</td>

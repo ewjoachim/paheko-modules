@@ -52,7 +52,20 @@
 					json_extract(ov.document, '$.reason') AS reason,
 					json_extract(ov.document, '$.notes') AS notes,
 					EXISTS (SELECT 1 FROM acc_transactions atx WHERE atx.reference = 'IMP-' || p.id) AS correction_done,
-					(SELECT atx.id FROM acc_transactions atx WHERE atx.reference = 'IMP-' || p.id LIMIT 1) AS correction_txn_id
+					(SELECT atx.id FROM acc_transactions atx WHERE atx.reference = 'IMP-' || p.id LIMIT 1) AS correction_txn_id,
+					-- Ligne comptable du chèque au débit du compte d'attente (via l'écriture de session POS-SESSION-N)
+					(SELECT dl.id FROM acc_transactions_lines dl
+						INNER JOIN acc_transactions dt ON dt.id = dl.id_transaction
+						INNER JOIN acc_accounts da ON da.id = dl.id_account
+						WHERE dt.reference = 'POS-SESSION-' || t.session
+							AND da.code = :waiting AND dl.reference = p.reference AND dl.credit = 0
+						LIMIT 1) AS deposit_line_id,
+					(SELECT (dl.status & 4) FROM acc_transactions_lines dl
+						INNER JOIN acc_transactions dt ON dt.id = dl.id_transaction
+						INNER JOIN acc_accounts da ON da.id = dl.id_account
+						WHERE dt.reference = 'POS-SESSION-' || t.session
+							AND da.code = :waiting AND dl.reference = p.reference AND dl.credit = 0
+						LIMIT 1) AS deposited
 				FROM plugin_pos_tabs_payments p
 				INNER JOIN plugin_pos_tabs t ON t.id = p.tab
 				INNER JOIN module_data_suivi_cheques mm
@@ -70,6 +83,7 @@
 			:month=$month
 			:q=$q_like
 			:user_id=$user_id
+			:waiting=$waiting_account
 		}}
 			{{* Rupture de mois : sous-total du groupe précédent + en-tête du nouveau mois *}}
 			{{if $show_month_col && $planned_month !== $cur_group}}
@@ -103,7 +117,15 @@
 				<td class="money">{{$amount|raw|money_currency}}</td>
 				<td>{{$received_date|date_short}}</td>
 				<td>
-					{{if $cancelled}}{{:tag label="Annulé" color="grey"}} {{$reason|escape}}{{/if}}
+					{{if $cancelled}}
+						{{:tag label="Annulé" color="grey"}} {{$reason|escape}}
+					{{elseif $deposit_line_id === null}}
+						<small class="help">pas encore en compta</small>
+					{{elseif $deposited}}
+						{{:tag label="Déposé" color="darkgreen"}}
+					{{else}}
+						{{:tag label="À déposer" color="darkorange"}}
+					{{/if}}
 					{{if $notes}}<br /><small>{{$notes|escape|nl2br}}</small>{{/if}}
 				</td>
 				<td class="actions">
