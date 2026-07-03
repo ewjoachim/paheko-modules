@@ -16,6 +16,10 @@
 {{:assign cur_group=null}}
 {{:assign group_n=0}}
 {{:assign group_total=0}}
+{{* État pour le bouton « Préparer la remise » (uniquement en vue mois) *}}
+{{:assign dep_count=0}}
+{{:assign dep_inputs=""}}
+{{:assign dep_account_id=null}}
 
 <table class="list">
 	<thead>
@@ -54,18 +58,9 @@
 					EXISTS (SELECT 1 FROM acc_transactions atx WHERE atx.reference = 'IMP-' || p.id) AS correction_done,
 					(SELECT atx.id FROM acc_transactions atx WHERE atx.reference = 'IMP-' || p.id LIMIT 1) AS correction_txn_id,
 					-- Ligne comptable du chèque au débit du compte d'attente (via l'écriture de session POS-SESSION-N)
-					(SELECT dl.id FROM acc_transactions_lines dl
-						INNER JOIN acc_transactions dt ON dt.id = dl.id_transaction
-						INNER JOIN acc_accounts da ON da.id = dl.id_account
-						WHERE dt.reference = 'POS-SESSION-' || t.session
-							AND da.code = :waiting AND dl.reference = p.reference AND dl.credit = 0
-						LIMIT 1) AS deposit_line_id,
-					(SELECT (dl.status & 4) FROM acc_transactions_lines dl
-						INNER JOIN acc_transactions dt ON dt.id = dl.id_transaction
-						INNER JOIN acc_accounts da ON da.id = dl.id_account
-						WHERE dt.reference = 'POS-SESSION-' || t.session
-							AND da.code = :waiting AND dl.reference = p.reference AND dl.credit = 0
-						LIMIT 1) AS deposited
+					dl.id AS deposit_line_id,
+					(dl.status & 4) AS deposited,
+					dl.id_account AS deposit_account_id
 				FROM plugin_pos_tabs_payments p
 				INNER JOIN plugin_pos_tabs t ON t.id = p.tab
 				INNER JOIN module_data_suivi_cheques mm
@@ -74,6 +69,10 @@
 				LEFT JOIN module_data_suivi_cheques ov
 					ON json_extract(ov.document, '$.type') = 'cheque'
 					AND CAST(json_extract(ov.document, '$.payment_id') AS INT) = p.id
+				LEFT JOIN acc_transactions dt ON dt.reference = 'POS-SESSION-' || t.session
+				LEFT JOIN acc_transactions_lines dl
+					ON dl.id_transaction = dt.id AND dl.reference = p.reference AND dl.credit = 0
+					AND dl.id_account IN (SELECT id FROM acc_accounts WHERE code = :waiting)
 			)
 			WHERE ((:mode = 'month' AND planned_month = :month) OR (:mode = 'upcoming' AND planned_month >= :month))
 				AND (:q IS NULL OR cheque_number LIKE :q)
@@ -103,6 +102,12 @@
 				{{:assign _total="%d+%d"|math:$_total:$amount}}
 				{{:assign group_n="%d+1"|math:$group_n}}
 				{{:assign group_total="%d+%d"|math:$group_total:$amount}}
+			{{/if}}
+			{{* Chèque déposable : non annulé, comptabilisé, pas encore déposé *}}
+			{{if !$cancelled && $deposit_line_id !== null && !$deposited}}
+				{{:assign dep_count="%d+1"|math:$dep_count}}
+				{{:assign dep_inputs="%s<input type='hidden' name='deposit[%d]' value='1' />"|args:$dep_inputs:$deposit_line_id}}
+				{{:assign dep_account_id=$deposit_account_id}}
 			{{/if}}
 			<tr{{if $cancelled}} class="disabled"{{/if}}>
 				{{if $show_month_col}}<td>{{$planned_month}}</td>{{/if}}
@@ -152,3 +157,17 @@
 	<strong>{{$_n}}</strong> chèque(s) à apporter — total <strong>{{$_total|raw|money_currency}}</strong>
 	{{if $mode === 'month'}}(hors chèques annulés){{/if}}
 </p>
+
+{{* Bouton « Préparer la remise » : envoie vers l'outil de remise natif avec les chèques
+    du mois (comptabilisés, non déposés) déjà cochés. Réservé au trésorier. *}}
+{{if $show_deposit_button && $dep_count > 0}}
+	{{#restrict section="accounting" level="write"}}
+		<form method="post" action="{{$admin_url}}acc/accounts/deposit.php?id={{$dep_account_id}}">
+			{{$dep_inputs|raw}}
+			<p class="submit">
+				{{:button type="submit" label="Préparer la remise en banque (%d chèque(s))"|args:$dep_count shape="money" class="main"}}
+			</p>
+		</form>
+		<p class="help">Ouvre l'outil de remise de Paheko avec ces chèques pré-cochés — vérifiez puis validez le bordereau.</p>
+	{{/restrict}}
+{{/if}}
