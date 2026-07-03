@@ -82,6 +82,83 @@
 		</tbody>
 	</table>
 
+	{{* --- Ménage : chèques annulés déjà comptabilisés, mais encore listés dans l'outil de remise ---
+	    Leur ligne d'origine au débit du 5112 n'a jamais été marquée « déposée » (un module ne peut pas
+	    poser ce bit). On pré-coche ces lignes puis le trésorier clique « Marquer comme déposé » côté
+	    Paheko : aucun mouvement bancaire, juste la sortie de la liste de remise. *}}
+	{{:assign clean_count=0}}
+	{{:assign clean_inputs=""}}
+	{{:assign clean_account_id=null}}
+
+	<h2 class="ruler">Chèques annulés encore dans la remise</h2>
+
+	<table class="list">
+		<thead>
+			<tr>
+				<th>N° de chèque</th>
+				<th>Membre</th>
+				<th class="money">Montant</th>
+				<th>Motif</th>
+			</tr>
+		</thead>
+		<tbody>
+			{{#select
+				p.reference AS cheque_number,
+				p.amount AS amount,
+				t.user_id AS user_id,
+				json_extract(ov.document, '$.reason') AS reason,
+				dl.id AS deposit_line_id,
+				dl.id_account AS deposit_account_id
+				FROM plugin_pos_tabs_payments p
+				INNER JOIN plugin_pos_tabs t ON t.id = p.tab
+				INNER JOIN module_data_suivi_cheques mm
+					ON json_extract(mm.document, '$.type') = 'method_map'
+					AND CAST(json_extract(mm.document, '$.method_id') AS INT) = p.method
+				INNER JOIN module_data_suivi_cheques ov
+					ON json_extract(ov.document, '$.type') = 'cheque'
+					AND CAST(json_extract(ov.document, '$.payment_id') AS INT) = p.id
+					AND COALESCE(CAST(json_extract(ov.document, '$.cancelled') AS INT), 0) = 1
+				INNER JOIN acc_transactions dt ON dt.reference = 'POS-SESSION-' || t.session
+				INNER JOIN acc_transactions_lines dl
+					ON dl.id_transaction = dt.id AND dl.reference = p.reference AND dl.credit = 0
+					AND dl.id_account IN (SELECT id FROM acc_accounts WHERE code = :waiting)
+				WHERE EXISTS (SELECT 1 FROM acc_transactions atx WHERE atx.reference = 'IMP-' || p.id)
+					AND NOT (dl.status & 4)
+				ORDER BY p.reference;
+				:waiting=$waiting_account
+			}}
+				{{:assign clean_count="%d+1"|math:$clean_count}}
+				{{:assign clean_inputs="%s<input type='hidden' name='deposit[%d]' value='1' />"|args:$clean_inputs:$deposit_line_id}}
+				{{:assign clean_account_id=$deposit_account_id}}
+				<tr>
+					<td>{{$cheque_number|escape|or:'—'}}</td>
+					<td>{{if $user_id}}{{#users id=$user_id}}{{:link href="!users/details.php?id=%d"|args:$user_id label=$_name}}{{/users}}{{else}}—{{/if}}</td>
+					<td class="money">{{$amount|raw|money_currency}}</td>
+					<td>{{$reason|escape|or:'—'}}</td>
+				</tr>
+			{{else}}
+				<tr><td colspan="4">Rien à sortir de la remise.</td></tr>
+			{{/select}}
+		</tbody>
+	</table>
+
+	{{if $clean_count > 0}}
+		{{#restrict section="accounting" level="write"}}
+			<form method="post" action="{{$admin_url}}acc/accounts/deposit.php?id={{$clean_account_id}}">
+				{{$clean_inputs|raw}}
+				<p class="submit">
+					{{:button type="submit" label="Sortir de la remise (%d chèque(s))"|args:$clean_count shape="check" class="main"}}
+				</p>
+			</form>
+			<p class="block alert">
+				Sur la page qui s'ouvre, cliquez <strong>« Marquer comme déposé »</strong> —
+				surtout <strong>pas</strong> « Renseigner le dépôt » (qui créerait un mouvement bancaire).
+			</p>
+		{{else}}
+			<p class="help">Sortie de la remise à effectuer par la comptabilité.</p>
+		{{/restrict}}
+	{{/if}}
+
 {{else}}
 	<p class="block error">L'extension Caisse n'est pas active, ce module ne peut pas fonctionner.</p>
 {{/extension}}
