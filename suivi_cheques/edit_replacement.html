@@ -1,0 +1,102 @@
+{{* -*- brindille -*- *}}
+
+{{* Édition d'un chèque de remplacement (overlay cheque_rempl, clé rempl-<A>-<i>).
+    On ne touche jamais à la compta ici. Le n° et le montant (qui deviennent la
+    référence/le montant de la ligne 5112 une fois l'écriture passée) restent en
+    lecture seule : ils se règlent depuis la fiche du chèque d'origine tant qu'elle
+    n'est pas comptabilisée. Ici on peut re-planifier le mois, annuler, annoter. *}}
+{{#restrict block=true section="accounting" level="read"}}{{/restrict}}
+
+{{:assign key=$_GET.key|trim}}
+
+{{* Charger le chèque de remplacement *}}
+{{:assign found=false cheque_number=null amount=0 origin_payment_id=null received_date=null}}
+{{:assign cur_month=null cur_cancelled=0 cur_reason=null cur_notes=null cur_replacements=null}}
+{{#load type="cheque_rempl" key=$key}}
+	{{:assign found=true}}
+	{{:assign cheque_number=$cheque_number amount=$amount origin_payment_id=$origin_payment_id received_date=$received_date}}
+	{{:assign cur_month=$planned_month cur_cancelled=$cancelled cur_reason=$reason cur_notes=$notes cur_replacements=$replacements}}
+{{/load}}
+
+{{* Chèque d'origine (A) : n° + membre *}}
+{{:assign origin_number=null user_id=null}}
+{{#select p.reference AS oref, t.user_id AS uid
+	FROM plugin_pos_tabs_payments p INNER JOIN plugin_pos_tabs t ON t.id = p.tab
+	WHERE p.id = :pid LIMIT 1;
+	:pid=$origin_payment_id
+}}
+	{{:assign origin_number=$oref user_id=$uid}}
+{{/select}}
+
+{{#form on="save"}}
+	{{if !$found}}{{:error message="Chèque de remplacement introuvable."}}{{/if}}
+
+	{{* On réécrit l'overlay en préservant l'identité (n°, montant, origine, date)
+	    et l'éventuelle chaîne (replacements) ; on ne modifie que mois/annulation/notes. *}}
+	{{:save type="cheque_rempl"
+		key=$key
+		validate_schema="./replacement.schema.json"
+		origin_payment_id=$origin_payment_id
+		cheque_number=$cheque_number
+		amount=$amount
+		received_date=$received_date
+		planned_month=$_POST.planned_month|trim|or:null
+		cancelled=$_POST.cancelled|intval
+		reason=$_POST.reason|trim|or:null
+		replacements=$cur_replacements
+		notes=$_POST.notes|trim|or:null
+	}}
+
+	{{:redirect to="index.html?saved=1"}}
+{{/form}}
+
+{{:admin_header title="Chèque de remplacement n°%s"|args:$cheque_number|or:$key}}
+
+{{:form_errors}}
+
+{{if !$found}}
+	<p class="block error">Chèque de remplacement introuvable.</p>
+{{else}}
+	<p class="help">
+		Montant : <strong>{{$amount|raw|money_currency}}</strong>
+		— remplace le chèque n°{{$origin_number|escape|or:$origin_payment_id}}
+		{{if $user_id}}— {{#users id=$user_id}}{{$_name}}{{/users}}{{/if}}
+	</p>
+
+	<form method="post" action="">
+		<fieldset>
+			<legend>Encaissement</legend>
+			<dl>
+				{{:input type="text" name="planned_month" label="Mois d'encaissement (YYYY-MM)" default=$cur_month
+					help="Mois où ce chèque de remplacement sera apporté en banque."}}
+			</dl>
+		</fieldset>
+
+		<fieldset>
+			<legend>Annulation</legend>
+			<dl>
+				{{:input type="checkbox" name="cancelled" value="1" label="Chèque non encaissé" default=$cur_cancelled}}
+				{{:input type="text" name="reason" label="Motif" default=$cur_reason
+					help="Ex. : remplacé à son tour, membre parti…"}}
+			</dl>
+			<p class="help">
+				En cochant, ce chèque de remplacement est retiré des remises à venir.
+				<strong>L'écriture correspondante n'est pas générée ici</strong> : la comptabilité
+				devra la passer manuellement (crédit du compte d'attente pour ce chèque).
+			</p>
+		</fieldset>
+
+		<fieldset>
+			<legend>Notes</legend>
+			<dl>
+				{{:input type="textarea" name="notes" label="Notes libres" default=$cur_notes}}
+			</dl>
+		</fieldset>
+
+		<p class="submit">
+			{{:button type="submit" name="save" label="Enregistrer" shape="right" class="main"}}
+		</p>
+	</form>
+{{/if}}
+
+{{:admin_footer}}

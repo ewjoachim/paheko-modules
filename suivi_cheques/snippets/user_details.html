@@ -39,6 +39,7 @@
 								SELECT
 									p.id AS payment_id,
 									'caisse' AS source,
+									NULL AS repl_key,
 									p.reference AS cheque_number,
 									p.amount AS amount,
 									p.date AS received_date,
@@ -74,6 +75,7 @@
 								SELECT
 									NULL AS payment_id,
 									'rempl' AS source,
+									ov2.key AS repl_key,
 									json_extract(ov2.document, '$.cheque_number') AS cheque_number,
 									CAST(json_extract(ov2.document, '$.amount') AS INT) AS amount,
 									json_extract(ov2.document, '$.received_date') AS received_date,
@@ -110,6 +112,8 @@
 								<td class="actions">
 									{{if $source === 'caisse'}}
 										{{:linkbutton shape="edit" label="Modifier" href="%sedit.html?payment=%d"|args:$module.url:$payment_id target="_dialog"}}
+									{{else}}
+										{{:linkbutton shape="edit" label="Modifier" href="%sedit_replacement.html?key=%s"|args:$module.url:$repl_key target="_dialog"}}
 									{{/if}}
 								</td>
 							</tr>

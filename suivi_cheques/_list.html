@@ -173,6 +173,8 @@
 						{{if $cancelled && $correction_done}}
 							{{:linkbutton shape="check" label="Écriture passée" href="!acc/transactions/details.php?id=%d"|args:$correction_txn_id}}
 						{{/if}}
+					{{else}}
+						{{:linkbutton shape="edit" label="Modifier / annuler" href="edit_replacement.html?key=%s"|args:$repl_key target="_dialog"}}
 					{{/if}}
 				</td>
 			</tr>
