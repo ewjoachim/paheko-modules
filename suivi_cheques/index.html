@@ -32,9 +32,11 @@
 			{{:assign prev=$prev next=$next}}
 		{{/select}}
 
-		{{* Filtres de recherche *}}
+		{{* Filtres de recherche. On passe le terme BRUT à _list.html : l'échappement
+		    des métacaractères LIKE (% _ et le caractère d'échappement) se fait côté SQL,
+		    sinon une recherche contenant % ou _ sur-matche. *}}
 		{{:assign q=$_GET.q|trim}}
-		{{if $q !== ''}}{{:assign q_like="%%%s%%"|args:$q}}{{else}}{{:assign q_like=null}}{{/if}}
+		{{if $q !== ''}}{{:assign q_like=$q}}{{else}}{{:assign q_like=null}}{{/if}}
 
 		{{:assign user_id=null}}
 		{{#foreach from=$_GET.user key="id" item="l"}}{{:assign user_id=$id|intval}}{{/foreach}}
@@ -53,7 +55,7 @@
 			</fieldset>
 		</form>
 
-		{{if $q_like || $user_id}}
+		{{if $q !== '' || $user_id}}
 			{{* En mode recherche, on ignore le filtre de mois et on cherche partout (à venir + passé) *}}
 			<p class="help">Résultats de recherche (tous mois confondus).</p>
 			{{:include file="./_list.html" mode="upcoming" month="0000-00" q_like=$q_like user_id=$user_id show_month_col=true}}
