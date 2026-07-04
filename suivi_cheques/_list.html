@@ -93,8 +93,8 @@
 					COALESCE(CAST(json_extract(ov2.document, '$.cancelled') AS INT), 0) AS cancelled,
 					json_extract(ov2.document, '$.reason') AS reason,
 					json_extract(ov2.document, '$.notes') AS notes,
-					0 AS correction_done,
-					NULL AS correction_txn_id,
+					EXISTS (SELECT 1 FROM acc_transactions atx WHERE atx.reference = 'IMP-' || ov2.key) AS correction_done,
+					(SELECT atx.id FROM acc_transactions atx WHERE atx.reference = 'IMP-' || ov2.key LIMIT 1) AS correction_txn_id,
 					dl2.id AS deposit_line_id,
 					(dl2.status & 4) AS deposited,
 					dl2.id_account AS deposit_account_id
@@ -175,6 +175,9 @@
 						{{/if}}
 					{{else}}
 						{{:linkbutton shape="edit" label="Modifier / annuler" href="edit_replacement.html?key=%s"|args:$repl_key target="_dialog"}}
+						{{if $cancelled && $correction_done}}
+							{{:linkbutton shape="check" label="Écriture passée" href="!acc/transactions/details.php?id=%d"|args:$correction_txn_id}}
+						{{/if}}
 					{{/if}}
 				</td>
 			</tr>

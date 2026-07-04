@@ -28,8 +28,15 @@
 	{{:assign origin_number=$oref user_id=$uid}}
 {{/select}}
 
+{{* Écriture d'annulation de ce chèque déjà passée ? -> verrou lecture seule *}}
+{{:assign correction_done=false}}
+{{#select 1 AS x FROM acc_transactions WHERE reference = 'IMP-' || :key LIMIT 1; :key=$key}}
+	{{:assign correction_done=true}}
+{{/select}}
+
 {{#form on="save"}}
 	{{if !$found}}{{:error message="Chèque de remplacement introuvable."}}{{/if}}
+	{{if $correction_done}}{{:error message="Ce chèque de remplacement est déjà comptabilisé : modification impossible ici."}}{{/if}}
 
 	{{* On réécrit l'overlay en préservant l'identité (n°, montant, origine, date)
 	    et l'éventuelle chaîne (replacements) ; on ne modifie que mois/annulation/notes. *}}
@@ -56,6 +63,12 @@
 
 {{if !$found}}
 	<p class="block error">Chèque de remplacement introuvable.</p>
+{{elseif $correction_done}}
+	<p class="block confirm">
+		Chèque de remplacement annulé et <strong>comptabilisé</strong> (écriture passée) — cette fiche n'est plus modifiable ici.
+		{{if $cur_reason}}<br />Motif : {{$cur_reason|escape}}{{/if}}
+	</p>
+	<p class="actions">{{:linkbutton href="index.html" label="Retour" shape="left"}}</p>
 {{else}}
 	<p class="help">
 		Montant : <strong>{{$amount|raw|money_currency}}</strong>

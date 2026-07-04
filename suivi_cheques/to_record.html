@@ -101,6 +101,67 @@
 		</tbody>
 	</table>
 
+	{{* --- Chèques de remplacement annulés à comptabiliser (cas chaîne) ---
+	    Crédit du compte d'attente pour le chèque de remplacement, tag IMP-<clé du remplacement>. *}}
+	<h2 class="ruler">Chèques de remplacement à comptabiliser</h2>
+	<table class="list">
+		<thead>
+			<tr>
+				<th>N° de chèque</th>
+				<th>Membre</th>
+				<th class="money">Montant</th>
+				<th>Motif</th>
+				<th class="actions"></th>
+			</tr>
+		</thead>
+		<tbody>
+			{{#select
+				md.key AS rkey,
+				json_extract(md.document, '$.cheque_number') AS rc_number,
+				CAST(json_extract(md.document, '$.amount') AS INT) AS rc_amount,
+				json_extract(md.document, '$.reason') AS reason,
+				ot.user_id AS user_id
+				FROM module_data_suivi_cheques md
+				LEFT JOIN plugin_pos_tabs_payments op ON op.id = CAST(json_extract(md.document, '$.origin_payment_id') AS INT)
+				LEFT JOIN plugin_pos_tabs ot ON ot.id = op.tab
+				WHERE json_extract(md.document, '$.type') = 'cheque_rempl'
+					AND COALESCE(CAST(json_extract(md.document, '$.cancelled') AS INT), 0) = 1
+					AND NOT EXISTS (SELECT 1 FROM acc_transactions atx WHERE atx.reference = 'IMP-' || md.key)
+				ORDER BY rc_number
+			}}
+				{{:assign lbl="Chèque annulé n°%s"|args:$rc_number}}
+				{{:assign lbl_enc=$lbl|urlencode}}
+				{{:assign key_enc=$rkey|urlencode}}
+				{{:assign num_enc=$rc_number|urlencode}}
+				{{:assign uid=$user_id|intval}}
+				{{:assign url="/admin/acc/transactions/new.php?t=0&_dialog&u[]=%d&r=IMP-%s&l=%s&ll[0][a]=%s&ll[0][c0]=%d&ll[0][r]=%s&ll[0][l]=%s"|args:$uid:$key_enc:$lbl_enc:$waiting_account:$rc_amount:$num_enc:$lbl_enc}}
+				{{:assign i=1}}
+				{{#load type="cheque_rempl" key=$rkey}}
+					{{#foreach from=$replacements item="rep"}}
+						{{:assign frag="&ll[%d][a]=%s&ll[%d][d0]=%d&ll[%d][l]=%s"|args:$i:$rep.account:$i:$rep.amount:$i:$lbl_enc}}
+						{{:assign url="%s%s"|args:$url:$frag}}
+						{{:assign i="%d+1"|math:$i}}
+					{{/foreach}}
+				{{/load}}
+				<tr>
+					<td>{{$rc_number|escape|or:'—'}}</td>
+					<td>{{if $user_id}}{{#users id=$user_id}}{{:link href="!users/details.php?id=%d"|args:$user_id label=$_name}}{{/users}}{{else}}—{{/if}}</td>
+					<td class="money">{{$rc_amount|raw|money_currency}}</td>
+					<td>{{$reason|escape|or:'—'}}</td>
+					<td class="actions">
+						{{#restrict section="accounting" level="write"}}
+							{{:linkbutton shape="money" label="Générer l'écriture" target="_dialog" href=$url}}
+						{{else}}
+							<em class="help">à passer par la compta</em>
+						{{/restrict}}
+					</td>
+				</tr>
+			{{else}}
+				<tr><td colspan="5">Aucun chèque de remplacement à comptabiliser.</td></tr>
+			{{/select}}
+		</tbody>
+	</table>
+
 	{{* --- Ménage : chèques annulés déjà comptabilisés, mais encore listés dans l'outil de remise ---
 	    Leur ligne d'origine au débit du 5112 n'a jamais été marquée « déposée » (un module ne peut pas
 	    poser ce bit). On pré-coche ces lignes puis le trésorier clique « Marquer comme déposé » côté
