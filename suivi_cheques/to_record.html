@@ -63,6 +63,25 @@
 						{{:assign i="%d+1"|math:$i}}
 					{{/foreach}}
 				{{/load}}
+					{{* Remplacements PAR CHÈQUE : débit du compte d'attente avec le n° du chèque
+					    de remplacement en référence de ligne (ll[i][r]) pour que sa ligne 5112 naisse traçable. *}}
+					{{#select
+						json_extract(document, '$.cheque_number') AS rc_num,
+						json_extract(document, '$.amount') AS rc_amt
+						FROM module_data_suivi_cheques
+						WHERE json_extract(document, '$.type') = 'cheque_rempl'
+							AND CAST(json_extract(document, '$.origin_payment_id') AS INT) = :pid
+							AND COALESCE(CAST(json_extract(document, '$.cancelled') AS INT), 0) = 0
+						ORDER BY rc_num;
+						:pid=$payment_id
+					}}
+						{{:assign rc_lbl="Remplacement chèque n°%s"|args:$rc_num}}
+						{{:assign rc_lbl_enc=$rc_lbl|urlencode}}
+						{{:assign rc_num_enc=$rc_num|urlencode}}
+						{{:assign frag="&ll[%d][a]=%s&ll[%d][d0]=%d&ll[%d][r]=%s&ll[%d][l]=%s"|args:$i:$waiting_account:$i:$rc_amt:$i:$rc_num_enc:$i:$rc_lbl_enc}}
+						{{:assign url="%s%s"|args:$url:$frag}}
+						{{:assign i="%d+1"|math:$i}}
+					{{/select}}
 				<tr>
 					<td>{{$cheque_number|escape|or:'—'}}</td>
 					<td>{{if $user_id}}{{#users id=$user_id}}{{:link href="!users/details.php?id=%d"|args:$user_id label=$_name}}{{/users}}{{else}}—{{/if}}</td>

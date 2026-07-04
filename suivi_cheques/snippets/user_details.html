@@ -33,41 +33,64 @@
 					</thead>
 					<tbody>
 						{{#select
-							p.id AS payment_id,
-							p.reference AS cheque_number,
-							p.amount AS amount,
-							p.date AS received_date,
-							COALESCE(
-								json_extract(ov.document, '$.planned_month'),
-								printf('%04d-%02d',
-									CASE WHEN CAST(json_extract(mm.document, '$.month') AS INT) >= CAST(strftime('%m', p.date) AS INT)
-										THEN CAST(strftime('%Y', p.date) AS INT)
-										ELSE CAST(strftime('%Y', p.date) AS INT) + 1 END,
-									CAST(json_extract(mm.document, '$.month') AS INT))
-							) AS planned_month,
-							COALESCE(CAST(json_extract(ov.document, '$.cancelled') AS INT), 0) AS cancelled,
-							json_extract(ov.document, '$.reason') AS reason,
-							(SELECT dl.id FROM acc_transactions_lines dl
-								INNER JOIN acc_transactions dt ON dt.id = dl.id_transaction
-								INNER JOIN acc_accounts da ON da.id = dl.id_account
-								WHERE dt.reference = 'POS-SESSION-' || t.session
-									AND da.code = :waiting AND dl.reference = p.reference AND dl.credit = 0
-								LIMIT 1) AS deposit_line_id,
-							(SELECT (dl.status & 4) FROM acc_transactions_lines dl
-								INNER JOIN acc_transactions dt ON dt.id = dl.id_transaction
-								INNER JOIN acc_accounts da ON da.id = dl.id_account
-								WHERE dt.reference = 'POS-SESSION-' || t.session
-									AND da.code = :waiting AND dl.reference = p.reference AND dl.credit = 0
-								LIMIT 1) AS deposited
-							FROM plugin_pos_tabs_payments p
-							INNER JOIN plugin_pos_tabs t ON t.id = p.tab
-							INNER JOIN module_data_suivi_cheques mm
-								ON json_extract(mm.document, '$.type') = 'method_map'
-								AND CAST(json_extract(mm.document, '$.method_id') AS INT) = p.method
-							LEFT JOIN module_data_suivi_cheques ov
-								ON json_extract(ov.document, '$.type') = 'cheque'
-								AND CAST(json_extract(ov.document, '$.payment_id') AS INT) = p.id
-							WHERE t.user_id = :user_id
+							*
+							FROM (
+								-- Branche caisse (ancre POS-SESSION-<session>)
+								SELECT
+									p.id AS payment_id,
+									'caisse' AS source,
+									p.reference AS cheque_number,
+									p.amount AS amount,
+									p.date AS received_date,
+									COALESCE(
+										json_extract(ov.document, '$.planned_month'),
+										printf('%04d-%02d',
+											CASE WHEN CAST(json_extract(mm.document, '$.month') AS INT) >= CAST(strftime('%m', p.date) AS INT)
+												THEN CAST(strftime('%Y', p.date) AS INT)
+												ELSE CAST(strftime('%Y', p.date) AS INT) + 1 END,
+											CAST(json_extract(mm.document, '$.month') AS INT))
+									) AS planned_month,
+									COALESCE(CAST(json_extract(ov.document, '$.cancelled') AS INT), 0) AS cancelled,
+									json_extract(ov.document, '$.reason') AS reason,
+									dl.id AS deposit_line_id,
+									(dl.status & 4) AS deposited
+								FROM plugin_pos_tabs_payments p
+								INNER JOIN plugin_pos_tabs t ON t.id = p.tab
+								INNER JOIN module_data_suivi_cheques mm
+									ON json_extract(mm.document, '$.type') = 'method_map'
+									AND CAST(json_extract(mm.document, '$.method_id') AS INT) = p.method
+								LEFT JOIN module_data_suivi_cheques ov
+									ON json_extract(ov.document, '$.type') = 'cheque'
+									AND CAST(json_extract(ov.document, '$.payment_id') AS INT) = p.id
+								LEFT JOIN acc_transactions dt ON dt.reference = 'POS-SESSION-' || t.session
+								LEFT JOIN acc_transactions_lines dl
+									ON dl.id_transaction = dt.id AND dl.reference = p.reference AND dl.credit = 0
+									AND dl.id_account IN (SELECT id FROM acc_accounts WHERE code = :waiting)
+								WHERE t.user_id = :user_id
+
+								UNION ALL
+
+								-- Branche remplacement (ancre IMP par paiement origine)
+								SELECT
+									NULL AS payment_id,
+									'rempl' AS source,
+									json_extract(ov2.document, '$.cheque_number') AS cheque_number,
+									CAST(json_extract(ov2.document, '$.amount') AS INT) AS amount,
+									json_extract(ov2.document, '$.received_date') AS received_date,
+									json_extract(ov2.document, '$.planned_month') AS planned_month,
+									COALESCE(CAST(json_extract(ov2.document, '$.cancelled') AS INT), 0) AS cancelled,
+									json_extract(ov2.document, '$.reason') AS reason,
+									dl2.id AS deposit_line_id,
+									(dl2.status & 4) AS deposited
+								FROM module_data_suivi_cheques ov2
+								LEFT JOIN plugin_pos_tabs_payments op ON op.id = CAST(json_extract(ov2.document, '$.origin_payment_id') AS INT)
+								LEFT JOIN plugin_pos_tabs ot ON ot.id = op.tab
+								LEFT JOIN acc_transactions dt2 ON dt2.reference = 'IMP-' || CAST(json_extract(ov2.document, '$.origin_payment_id') AS INT)
+								LEFT JOIN acc_transactions_lines dl2
+									ON dl2.id_transaction = dt2.id AND dl2.reference = json_extract(ov2.document, '$.cheque_number') AND dl2.credit = 0
+									AND dl2.id_account IN (SELECT id FROM acc_accounts WHERE code = :waiting)
+								WHERE json_extract(ov2.document, '$.type') = 'cheque_rempl' AND ot.user_id = :user_id
+							)
 							ORDER BY planned_month DESC;
 							:user_id=$user.id
 							:waiting=$waiting_account
@@ -78,13 +101,16 @@
 								<td>{{$received_date|date_short}}</td>
 								<td>{{$planned_month}}</td>
 								<td>
+									{{if $source === 'rempl'}}{{:tag label="Remplacement" color="darkcyan"}} {{/if}}
 									{{if $cancelled}}{{:tag label="Annulé" color="grey"}} {{$reason|escape}}
 									{{elseif $deposit_line_id === null}}<small class="help">pas encore en compta</small>
 									{{elseif $deposited}}{{:tag label="Déposé" color="darkgreen"}}
 									{{else}}{{:tag label="À déposer" color="darkorange"}}{{/if}}
 								</td>
 								<td class="actions">
-									{{:linkbutton shape="edit" label="Modifier" href="%sedit.html?payment=%d"|args:$module.url:$payment_id target="_dialog"}}
+									{{if $source === 'caisse'}}
+										{{:linkbutton shape="edit" label="Modifier" href="%sedit.html?payment=%d"|args:$module.url:$payment_id target="_dialog"}}
+									{{/if}}
 								</td>
 							</tr>
 						{{/select}}

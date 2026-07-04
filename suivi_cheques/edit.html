@@ -1,14 +1,19 @@
 {{* -*- brindille -*- *}}
 
-{{* L'annulation n'écrit que dans les données du module (jamais en compta) :
-    accessible à l'opérateur de caisse (accounting/read). La génération de
-    l'écriture est réservée au trésorier dans la vue « Chèques à comptabiliser ». *}}
+{{* L'annulation/remplacement n'écrit que dans les données du module (jamais en compta) :
+    accessible à l'opérateur (accounting/read). L'écriture est passée par le trésorier
+    dans « Chèques à comptabiliser ». Une fois l'écriture passée (tag IMP-<paiement>),
+    la compta fait foi : cette fiche passe en lecture seule. *}}
 {{#restrict block=true section="accounting" level="read"}}{{/restrict}}
 
 {{:assign pid=$_GET.payment|intval}}
 {{:assign waiting_account=$module.config.waiting_account|or:"5112"}}
 
-{{* Infos du chèque (lecture caisse) — nécessaires aussi au submit pour bâtir l'écriture *}}
+{{* Date du jour, pour figer la date d'enregistrement d'un remplacement *}}
+{{:assign today=null}}
+{{#select date('now', 'localtime') AS d}}{{:assign today=$d}}{{/select}}
+
+{{* Infos du chèque (lecture caisse) *}}
 {{:assign cheque_number=null amount=0 received_date=null user_id=null}}
 {{#select
 	p.reference AS cheque_number, p.amount AS amount, p.date AS received_date, t.user_id AS user_id
@@ -20,14 +25,17 @@
 	{{:assign cheque_number=$cheque_number amount=$amount received_date=$received_date user_id=$user_id}}
 {{/select}}
 
-{{#form on="save"}}
-	{{if !$pid}}
-		{{:error message="Paiement introuvable."}}
-	{{/if}}
+{{* L'écriture d'annulation est-elle déjà passée ? -> verrou lecture seule *}}
+{{:assign correction_done=false}}
+{{#select 1 AS x FROM acc_transactions WHERE reference = 'IMP-' || :pid LIMIT 1; :pid=$pid}}
+	{{:assign correction_done=true}}
+{{/select}}
 
-	{{* Construire le tableau des remplacements saisis (moyen + montant).
-	    Le compte comptable est résolu depuis la méthode et stocké, pour que
-	    le trésorier puisse pré-remplir l'écriture plus tard sans re-saisie. *}}
+{{#form on="save"}}
+	{{if !$pid}}{{:error message="Paiement introuvable."}}{{/if}}
+	{{if $correction_done}}{{:error message="Ce chèque est déjà comptabilisé : modification impossible ici (voir la comptabilité)."}}{{/if}}
+
+	{{* Remplacements NON-chèque (CB, espèces…) -> A.replacements[] *}}
 	{{:assign replacements=null}}
 	{{:assign i=0}}
 	{{#foreach from=$_POST.repl_method key="k" item="mid"}}
@@ -42,6 +50,30 @@
 			{{:assign var="replacements[%d][account]"|args:$i value=$acct}}
 			{{:assign var="replacements[%d][amount]"|args:$i value=$amt}}
 			{{:assign i="%d+1"|math:$i}}
+		{{/if}}
+	{{/foreach}}
+
+	{{* Remplacements PAR CHÈQUE -> lignes cheque_rempl (chèques suivis à part entière).
+	    Fenêtre éditable (écriture non passée) : on repart de zéro, en préservant les
+	    éventuels remplacements déjà annulés (chaîne) qu'on ne touche pas. *}}
+	{{:delete type="cheque_rempl" where="$$.origin_payment_id = :pid AND COALESCE($$.cancelled, 0) = 0" :pid=$pid}}
+	{{:assign j=0}}
+	{{#foreach from=$_POST.rc_number key="k" item="num"}}
+		{{:assign var="rc_amt_raw" from="_POST.rc_amount.%s"|args:$k}}
+		{{:assign rc_amt=$rc_amt_raw|money_int}}
+		{{:assign var="rc_mon" from="_POST.rc_month.%s"|args:$k}}
+		{{if $num|trim && $rc_amt > 0}}
+			{{:save type="cheque_rempl"
+				key="rempl-%d-%d"|args:$pid:$j
+				validate_schema="./replacement.schema.json"
+				origin_payment_id=$pid
+				cheque_number=$num|trim
+				amount=$rc_amt
+				planned_month=$rc_mon|trim|or:null
+				received_date=$today
+				cancelled=0
+			}}
+			{{:assign j="%d+1"|math:$j}}
 		{{/if}}
 	{{/foreach}}
 
@@ -74,6 +106,13 @@
 	{{if $user_id}}— {{#users id=$user_id}}{{$_name}}{{/users}}{{/if}}
 </p>
 
+{{if $correction_done}}
+	<p class="block confirm">
+		Chèque annulé et <strong>comptabilisé</strong> (écriture passée) — cette fiche n'est plus modifiable ici.
+		{{if $cur_reason}}<br />Motif : {{$cur_reason|escape}}{{/if}}
+	</p>
+	<p class="actions">{{:linkbutton href="index.html" label="Retour" shape="left"}}</p>
+{{else}}
 <form method="post" action="">
 	<fieldset>
 		<legend>Encaissement</legend>
@@ -93,25 +132,66 @@
 
 		<p class="help">
 			En cochant « Chèque non encaissé », le chèque est retiré des remises à venir.
-			<strong>Aucune écriture comptable n'est générée ici</strong> : la comptabilité la passera ensuite
-			(les moyens de remplacement saisis ci-dessous servent à la pré-remplir — crédit du compte d'attente
-			{{$waiting_account}}, débit des moyens de remplacement).
+			<strong>Aucune écriture comptable n'est générée ici</strong> : la comptabilité la passera ensuite,
+			en s'appuyant sur les remplacements saisis ci-dessous.
 		</p>
 
+		<h3>Remplacé par un autre moyen (CB, espèces…)</h3>
 		<table class="list">
-			<thead><tr><th>Remplacé par (moyen)</th><th>Montant</th></tr></thead>
+			<thead><tr><th>Moyen</th><th>Montant</th></tr></thead>
 			<tbody>
-				{{#foreach count=3}}
+				{{#foreach count=2}}
 					<tr>
 						<td>
 							<select name="repl_method[]">
 								<option value="0">— (aucun) —</option>
-								{{#select id, name FROM plugin_pos_methods WHERE enabled = 1 ORDER BY name}}
+								{{#select id, name FROM plugin_pos_methods WHERE enabled = 1
+									AND id NOT IN (SELECT CAST(json_extract(document, '$.method_id') AS INT)
+										FROM module_data_suivi_cheques WHERE json_extract(document, '$.type') = 'method_map')
+									ORDER BY name}}
 									<option value="{{$id}}">{{$name|escape}}</option>
 								{{/select}}
 							</select>
 						</td>
 						<td><input type="text" name="repl_amount[]" placeholder="0,00" size="8" /></td>
+					</tr>
+				{{/foreach}}
+			</tbody>
+		</table>
+
+		<h3>Remplacé par un ou plusieurs chèques</h3>
+		<p class="help">
+			Chaque chèque de remplacement est suivi comme un chèque à part entière (planifié et déposable) :
+			l'écriture le fera entrer sur le compte d'attente {{$waiting_account}}.
+		</p>
+		<table class="list">
+			<thead><tr><th>N° de chèque</th><th>Montant</th><th>Mois d'encaissement (YYYY-MM)</th></tr></thead>
+			<tbody>
+				{{* Remplacements chèque déjà saisis (ré-édition) *}}
+				{{#select
+					json_extract(document, '$.cheque_number') AS n,
+					json_extract(document, '$.amount') AS a,
+					json_extract(document, '$.planned_month') AS m
+					FROM module_data_suivi_cheques
+					WHERE json_extract(document, '$.type') = 'cheque_rempl'
+						AND CAST(json_extract(document, '$.origin_payment_id') AS INT) = :pid
+						AND COALESCE(CAST(json_extract(document, '$.cancelled') AS INT), 0) = 0
+					ORDER BY n;
+					:pid=$pid
+				}}
+					{{:assign rc_eu="%s/100"|math:$a}}
+					<tr>
+						<td><input type="text" name="rc_number[]" value="{{$n|escape}}" size="12" /></td>
+						<td><input type="text" name="rc_amount[]" value="{{$rc_eu}}" size="8" /></td>
+						<td><input type="text" name="rc_month[]" value="{{$m|escape}}" placeholder="YYYY-MM" size="8" /></td>
+					</tr>
+				{{/select}}
+				{{* Lignes vierges pour ajouter *}}
+				{{#foreach count=3}}
+					<tr>
+						<td><input type="text" name="rc_number[]" size="12" /></td>
+						<td><input type="text" name="rc_amount[]" placeholder="0,00" size="8" /></td>
+						<td><input type="text" name="rc_month[]" placeholder="YYYY-MM" size="8" /></td>
 					</tr>
 				{{/foreach}}
 			</tbody>
@@ -129,5 +209,6 @@
 		{{:button type="submit" name="save" label="Enregistrer" shape="right" class="main"}}
 	</p>
 </form>
+{{/if}}
 
 {{:admin_footer}}

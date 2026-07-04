@@ -37,8 +37,11 @@
 		{{#select
 			*
 			FROM (
+				-- Branche 1 : chèques saisis en caisse (ancre POS-SESSION-<session>)
 				SELECT
 					p.id AS payment_id,
+					'caisse' AS source,
+					NULL AS repl_key,
 					p.reference AS cheque_number,
 					p.amount AS amount,
 					p.date AS received_date,
@@ -57,7 +60,7 @@
 					json_extract(ov.document, '$.notes') AS notes,
 					EXISTS (SELECT 1 FROM acc_transactions atx WHERE atx.reference = 'IMP-' || p.id) AS correction_done,
 					(SELECT atx.id FROM acc_transactions atx WHERE atx.reference = 'IMP-' || p.id LIMIT 1) AS correction_txn_id,
-					-- Ligne comptable du chèque au débit du compte d'attente (via l'écriture de session POS-SESSION-N)
+					-- Ligne comptable du chèque au débit du compte 5112 (écriture de session POS-SESSION-N)
 					dl.id AS deposit_line_id,
 					(dl.status & 4) AS deposited,
 					dl.id_account AS deposit_account_id
@@ -73,6 +76,36 @@
 				LEFT JOIN acc_transactions_lines dl
 					ON dl.id_transaction = dt.id AND dl.reference = p.reference AND dl.credit = 0
 					AND dl.id_account IN (SELECT id FROM acc_accounts WHERE code = :waiting)
+
+				UNION ALL
+
+				-- Branche 2 : chèques de remplacement (overlay cheque_rempl, ancre IMP par paiement origine)
+				SELECT
+					NULL AS payment_id,
+					'rempl' AS source,
+					ov2.key AS repl_key,
+					json_extract(ov2.document, '$.cheque_number') AS cheque_number,
+					CAST(json_extract(ov2.document, '$.amount') AS INT) AS amount,
+					json_extract(ov2.document, '$.received_date') AS received_date,
+					ot.user_id AS user_id,
+					ot.name AS tab_name,
+					json_extract(ov2.document, '$.planned_month') AS planned_month,
+					COALESCE(CAST(json_extract(ov2.document, '$.cancelled') AS INT), 0) AS cancelled,
+					json_extract(ov2.document, '$.reason') AS reason,
+					json_extract(ov2.document, '$.notes') AS notes,
+					0 AS correction_done,
+					NULL AS correction_txn_id,
+					dl2.id AS deposit_line_id,
+					(dl2.status & 4) AS deposited,
+					dl2.id_account AS deposit_account_id
+				FROM module_data_suivi_cheques ov2
+				LEFT JOIN plugin_pos_tabs_payments op ON op.id = CAST(json_extract(ov2.document, '$.origin_payment_id') AS INT)
+				LEFT JOIN plugin_pos_tabs ot ON ot.id = op.tab
+				LEFT JOIN acc_transactions dt2 ON dt2.reference = 'IMP-' || CAST(json_extract(ov2.document, '$.origin_payment_id') AS INT)
+				LEFT JOIN acc_transactions_lines dl2
+					ON dl2.id_transaction = dt2.id AND dl2.reference = json_extract(ov2.document, '$.cheque_number') AND dl2.credit = 0
+					AND dl2.id_account IN (SELECT id FROM acc_accounts WHERE code = :waiting)
+				WHERE json_extract(ov2.document, '$.type') = 'cheque_rempl'
 			)
 			WHERE ((:mode = 'month' AND planned_month = :month) OR (:mode = 'upcoming' AND planned_month >= :month))
 				AND (:q IS NULL OR cheque_number LIKE :q)
@@ -122,6 +155,7 @@
 				<td class="money">{{$amount|raw|money_currency}}</td>
 				<td>{{$received_date|date_short}}</td>
 				<td>
+					{{if $source === 'rempl'}}{{:tag label="Remplacement" color="darkcyan"}} {{/if}}
 					{{if $cancelled}}
 						{{:tag label="Annulé" color="grey"}} {{$reason|escape}}
 					{{elseif $deposit_line_id === null}}
@@ -134,9 +168,11 @@
 					{{if $notes}}<br /><small>{{$notes|escape|nl2br}}</small>{{/if}}
 				</td>
 				<td class="actions">
-					{{:linkbutton shape="edit" label="Modifier / annuler" href="edit.html?payment=%d"|args:$payment_id target="_dialog"}}
-					{{if $cancelled && $correction_done}}
-						{{:linkbutton shape="check" label="Écriture passée" href="!acc/transactions/details.php?id=%d"|args:$correction_txn_id}}
+					{{if $source === 'caisse'}}
+						{{:linkbutton shape="edit" label="Modifier / annuler" href="edit.html?payment=%d"|args:$payment_id target="_dialog"}}
+						{{if $cancelled && $correction_done}}
+							{{:linkbutton shape="check" label="Écriture passée" href="!acc/transactions/details.php?id=%d"|args:$correction_txn_id}}
+						{{/if}}
 					{{/if}}
 				</td>
 			</tr>
