@@ -19,7 +19,10 @@
 		{{/if}}
 	{{/foreach}}
 
-	{{:save key="config" waiting_account=$_POST.waiting_account|trim|or:"5112"}}
+	{{* Le sélecteur de compte renvoie un tableau code => libellé ; on récupère le code. *}}
+	{{:assign wa=null}}
+	{{#foreach from=$_POST.waiting_account key="code" item="lbl"}}{{:assign wa=$code}}{{/foreach}}
+	{{:save key="config" waiting_account=$wa|trim|or:"5112"}}
 	{{:redirect to="?ok=1"}}
 {{/form}}
 
@@ -34,10 +37,17 @@
 	<form method="post" action="">
 		<fieldset>
 			<legend>Compte comptable</legend>
+			{{* Valeur courante mise en forme pour le sélecteur : tableau code => libellé. *}}
+			{{:assign wa_cur=$module.config.waiting_account|or:"5112"}}
+			{{:assign wa_label=$wa_cur}}
+			{{#select label FROM acc_accounts WHERE code = :c ORDER BY id_chart DESC LIMIT 1; :c=$wa_cur}}{{:assign wa_label="%s — %s"|args:$wa_cur:$label}}{{/select}}
+			{{:assign wa_default=null}}
+			{{:assign var="wa_default[%s]"|args:$wa_cur value=$wa_label}}
 			<dl>
-				{{:input type="text" name="waiting_account" label="Compte d'attente des chèques"
-					default=$module.config.waiting_account|or:"5112"
-					help="Utilisé pour pré-remplir l'écriture d'un chèque annulé (crédit de ce compte)."}}
+				{{:input type="list" name="waiting_account" label="Compte d'attente des chèques"
+					target="!acc/charts/accounts/selector.php?key=code&types=3"
+					default=$wa_default
+					help="Compte d'attente (type « attente ») crédité par l'écriture d'un chèque annulé. Par défaut 5112."}}
 			</dl>
 		</fieldset>
 
