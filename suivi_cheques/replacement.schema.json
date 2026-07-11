@@ -8,7 +8,7 @@
 		},
 		"origin_payment_id": {
 			"type": "integer",
-			"description": "Paiement caisse (A) dont ce chèque est le remplacement. Sert d'ancre comptable : IMP-<origin_payment_id>."
+			"description": "Paiement caisse (A) dont ce chèque est le remplacement. La ligne 5112 de ce chèque naît de l'écriture d'annulation de A (CONCEPTION §6.2)."
 		},
 		"cheque_number": {
 			"type": "string",
@@ -48,6 +48,14 @@
 		},
 		"notes": {
 			"type": ["null", "string"]
+		},
+		"annulation_txn_id": {
+			"type": ["null", "integer"],
+			"description": "Identifiant de l'écriture d'annulation de ce chèque de remplacement, créée via :api (CONCEPTION §8)."
+		},
+		"batch_id": {
+			"type": ["null", "string"],
+			"description": "Identifiant du lot de remise une fois parti à la banque. Verrouille le chèque."
 		}
 	},
 	"required": ["type", "origin_payment_id", "cheque_number", "amount"]

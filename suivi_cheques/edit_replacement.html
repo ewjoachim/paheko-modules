@@ -1,21 +1,23 @@
 {{* -*- brindille -*- *}}
 
 {{* Édition d'un chèque de remplacement (overlay cheque_rempl, clé rempl-<A>-<i>).
-    On ne touche jamais à la compta ici. Le n° et le montant (qui deviennent la
-    référence/le montant de la ligne 5112 une fois l'écriture passée) restent en
-    lecture seule : ils se règlent depuis la fiche du chèque d'origine tant qu'elle
-    n'est pas comptabilisée. Ici on peut re-planifier le mois, annuler, annoter. *}}
-{{#restrict block=true section="accounting" level="read"}}{{/restrict}}
+    N'écrit QUE dans les données du module — jamais en comptabilité. Le n° et le
+    montant (référence/montant de la ligne 5112 une fois l'écriture passée) restent
+    en lecture seule : ils se règlent depuis la fiche du chèque d'origine. Ici on
+    peut re-planifier le mois, annuler, annoter. Réservé à la gestion des membres. *}}
+{{#restrict block=true section="users" level="write"}}{{/restrict}}
 
 {{:assign key=$_GET.key|trim}}
 
 {{* Charger le chèque de remplacement *}}
 {{:assign found=false cheque_number=null amount=0 origin_payment_id=null received_date=null}}
 {{:assign cur_month=null cur_cancelled=0 cur_reason=null cur_notes=null cur_replacements=null}}
+{{:assign cur_batch_id=null cur_annul_txn=null}}
 {{#load type="cheque_rempl" key=$key}}
 	{{:assign found=true}}
 	{{:assign cheque_number=$cheque_number amount=$amount origin_payment_id=$origin_payment_id received_date=$received_date}}
 	{{:assign cur_month=$planned_month cur_cancelled=$cancelled cur_reason=$reason cur_notes=$notes cur_replacements=$replacements}}
+	{{:assign cur_batch_id=$batch_id cur_annul_txn=$annulation_txn_id}}
 {{/load}}
 
 {{* Chèque d'origine (A) : n° + membre *}}
@@ -28,18 +30,26 @@
 	{{:assign origin_number=$oref user_id=$uid}}
 {{/select}}
 
-{{* Écriture d'annulation de ce chèque déjà passée ? -> verrou lecture seule *}}
-{{:assign correction_done=false}}
-{{#select 1 AS x FROM acc_transactions WHERE reference = 'IMP-' || :key LIMIT 1; :key=$key}}
-	{{:assign correction_done=true}}
-{{/select}}
+{{* Verrous (CONCEPTION §5) : dans un lot, ou annulation déjà comptabilisée
+    (vérification d'EXISTENCE de notre id, seule lecture comptable autorisée). *}}
+{{:assign locked=false lock_msg=null}}
+{{if $cur_batch_id !== null}}
+	{{:assign locked=true}}
+	{{:assign lock_msg="Ce chèque de remplacement est dans un lot de remise : il n'est plus modifiable ici."}}
+{{elseif $cur_annul_txn}}
+	{{#select 1 AS x FROM acc_transactions WHERE id = :tid LIMIT 1; :tid=$cur_annul_txn}}
+		{{:assign locked=true}}
+		{{:assign lock_msg="L'annulation de ce chèque de remplacement est comptabilisée : cette fiche n'est plus modifiable ici."}}
+	{{/select}}
+{{/if}}
 
 {{#form on="save"}}
 	{{if !$found}}{{:error message="Chèque de remplacement introuvable."}}{{/if}}
-	{{if $correction_done}}{{:error message="Ce chèque de remplacement est déjà comptabilisé : modification impossible ici."}}{{/if}}
+	{{if $locked}}{{:error message=$lock_msg}}{{/if}}
 
-	{{* On réécrit l'overlay en préservant l'identité (n°, montant, origine, date)
-	    et l'éventuelle chaîne (replacements) ; on ne modifie que mois/annulation/notes. *}}
+	{{* On réécrit l'overlay en préservant l'identité (n°, montant, origine, date),
+	    la chaîne (replacements) et les liens compta (batch_id, annulation_txn_id) ;
+	    on ne modifie que mois/annulation/notes. *}}
 	{{:save type="cheque_rempl"
 		key=$key
 		validate_schema="./replacement.schema.json"
@@ -52,6 +62,8 @@
 		reason=$_POST.reason|trim|or:null
 		replacements=$cur_replacements
 		notes=$_POST.notes|trim|or:null
+		batch_id=$cur_batch_id
+		annulation_txn_id=$cur_annul_txn
 	}}
 
 	{{:redirect to="index.html?saved=1"}}
@@ -63,9 +75,9 @@
 
 {{if !$found}}
 	<p class="block error">Chèque de remplacement introuvable.</p>
-{{elseif $correction_done}}
+{{elseif $locked}}
 	<p class="block confirm">
-		Chèque de remplacement annulé et <strong>comptabilisé</strong> (écriture passée) — cette fiche n'est plus modifiable ici.
+		{{$lock_msg|escape}}
 		{{if $cur_reason}}<br />Motif : {{$cur_reason|escape}}{{/if}}
 	</p>
 	<p class="actions">{{:linkbutton href="index.html" label="Retour" shape="left"}}</p>
@@ -94,8 +106,8 @@
 			</dl>
 			<p class="help">
 				En cochant, ce chèque de remplacement est retiré des remises à venir.
-				<strong>L'écriture correspondante n'est pas générée ici</strong> : la comptabilité
-				devra la passer manuellement (crédit du compte d'attente pour ce chèque).
+				<strong>Aucune écriture comptable n'est générée ici</strong> : la comptabilité
+				la passera ensuite (crédit du compte d'attente pour ce chèque).
 			</p>
 		</fieldset>
 

@@ -1,10 +1,10 @@
 {{* -*- brindille -*- *}}
 
-{{* L'annulation/remplacement n'écrit que dans les données du module (jamais en compta) :
-    accessible à l'opérateur (accounting/read). L'écriture est passée par le trésorier
-    dans « Chèques à comptabiliser ». Une fois l'écriture passée (tag IMP-<paiement>),
-    la compta fait foi : cette fiche passe en lecture seule. *}}
-{{#restrict block=true section="accounting" level="read"}}{{/restrict}}
+{{* Édition opérationnelle d'un chèque de caisse. N'écrit QUE dans les données du
+    module — jamais en comptabilité (CONCEPTION §6.1/§6.2). L'écriture d'annulation
+    est passée plus tard par la comptable depuis « à comptabiliser ». Réservé à la
+    gestion des membres. *}}
+{{#restrict block=true section="users" level="write"}}{{/restrict}}
 
 {{:assign pid=$_GET.payment|intval}}
 {{:assign waiting_account=$module.config.waiting_account|or:"5112"}}
@@ -25,17 +25,33 @@
 	{{:assign cheque_number=$cheque_number amount=$amount received_date=$received_date user_id=$user_id}}
 {{/select}}
 
-{{* L'écriture d'annulation est-elle déjà passée ? -> verrou lecture seule *}}
-{{:assign correction_done=false}}
-{{#select 1 AS x FROM acc_transactions WHERE reference = 'IMP-' || :pid LIMIT 1; :pid=$pid}}
-	{{:assign correction_done=true}}
-{{/select}}
+{{* Overlay existant (valeurs par défaut du formulaire + champs à préserver) *}}
+{{:assign cur_month=null cur_cancelled=0 cur_reason=null cur_notes=null}}
+{{:assign cur_batch_id=null cur_annul_txn=null}}
+{{#load type="cheque" key="pay-%d"|args:$pid}}
+	{{:assign cur_month=$planned_month cur_cancelled=$cancelled cur_reason=$reason cur_notes=$notes}}
+	{{:assign cur_batch_id=$batch_id cur_annul_txn=$annulation_txn_id}}
+{{/load}}
+
+{{* Verrous (CONCEPTION §5) : dans un lot, ou annulation déjà comptabilisée.
+    Pour l'annulation, on ne lit la compta que pour vérifier l'EXISTENCE de notre
+    propre id (seule lecture comptable autorisée, CONCEPTION §2/§8). *}}
+{{:assign locked=false lock_msg=null}}
+{{if $cur_batch_id !== null}}
+	{{:assign locked=true}}
+	{{:assign lock_msg="Ce chèque est dans un lot de remise : il n'est plus modifiable ici."}}
+{{elseif $cur_annul_txn}}
+	{{#select 1 AS x FROM acc_transactions WHERE id = :tid LIMIT 1; :tid=$cur_annul_txn}}
+		{{:assign locked=true}}
+		{{:assign lock_msg="L'annulation de ce chèque est comptabilisée : cette fiche n'est plus modifiable ici (voir la comptabilité)."}}
+	{{/select}}
+{{/if}}
 
 {{#form on="save"}}
 	{{if !$pid}}{{:error message="Paiement introuvable."}}{{/if}}
-	{{if $correction_done}}{{:error message="Ce chèque est déjà comptabilisé : modification impossible ici (voir la comptabilité)."}}{{/if}}
+	{{if $locked}}{{:error message=$lock_msg}}{{/if}}
 
-	{{* Remplacements NON-chèque (CB, espèces…) -> A.replacements[] *}}
+	{{* Remplacements NON-chèque (CB, espèces…) -> replacements[] *}}
 	{{:assign replacements=null}}
 	{{:assign i=0}}
 	{{#foreach from=$_POST.repl_method key="k" item="mid"}}
@@ -54,8 +70,7 @@
 	{{/foreach}}
 
 	{{* Remplacements PAR CHÈQUE -> lignes cheque_rempl (chèques suivis à part entière).
-	    Fenêtre éditable (écriture non passée) : on repart de zéro, en préservant les
-	    éventuels remplacements déjà annulés (chaîne) qu'on ne touche pas. *}}
+	    On repart de zéro pour les remplacements non annulés (la chaîne annulée est préservée). *}}
 	{{:delete type="cheque_rempl" where="$$.origin_payment_id = :pid AND COALESCE($$.cancelled, 0) = 0" :pid=$pid}}
 	{{:assign j=0}}
 	{{#foreach from=$_POST.rc_number key="k" item="num"}}
@@ -77,6 +92,7 @@
 		{{/if}}
 	{{/foreach}}
 
+	{{* Écriture module : on préserve batch_id / annulation_txn_id (posés ailleurs). *}}
 	{{:save type="cheque"
 		key="pay-%d"|args:$pid
 		validate_schema="./cheque.schema.json"
@@ -86,16 +102,12 @@
 		reason=$_POST.reason|trim|or:null
 		replacements=$replacements
 		notes=$_POST.notes|trim|or:null
+		batch_id=$cur_batch_id
+		annulation_txn_id=$cur_annul_txn
 	}}
 
 	{{:redirect to="index.html?saved=1"}}
 {{/form}}
-
-{{* Overlay existant (valeurs par défaut du formulaire) *}}
-{{:assign cur_month=null cur_cancelled=0 cur_reason=null cur_notes=null}}
-{{#load type="cheque" key="pay-%d"|args:$pid}}
-	{{:assign cur_month=$planned_month cur_cancelled=$cancelled cur_reason=$reason cur_notes=$notes}}
-{{/load}}
 
 {{:admin_header title="Chèque n°%s"|args:$cheque_number|or:$pid}}
 
@@ -106,9 +118,9 @@
 	{{if $user_id}}— {{#users id=$user_id}}{{$_name}}{{/users}}{{/if}}
 </p>
 
-{{if $correction_done}}
+{{if $locked}}
 	<p class="block confirm">
-		Chèque annulé et <strong>comptabilisé</strong> (écriture passée) — cette fiche n'est plus modifiable ici.
+		{{$lock_msg|escape}}
 		{{if $cur_reason}}<br />Motif : {{$cur_reason|escape}}{{/if}}
 	</p>
 	<p class="actions">{{:linkbutton href="index.html" label="Retour" shape="left"}}</p>
@@ -147,7 +159,7 @@
 								<option value="0">— (aucun) —</option>
 								{{#select id, name FROM plugin_pos_methods WHERE enabled = 1
 									AND id NOT IN (SELECT CAST(json_extract(document, '$.method_id') AS INT)
-										FROM module_data_suivi_cheques WHERE json_extract(document, '$.type') = 'method_map')
+										FROM module_data_suivi_cheques WHERE json_extract(document, '$.type') = 'method_month_map')
 									ORDER BY name}}
 									<option value="{{$id}}">{{$name|escape}}</option>
 								{{/select}}
