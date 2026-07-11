@@ -1,13 +1,13 @@
 {{* -*- brindille -*- *}}
 
-{{#restrict block=true section="accounting" level="read"}}{{/restrict}}
+{{#restrict block=true section="users" level="read"}}{{/restrict}}
 
 {{:admin_header title="Chèques à venir" current="module_suivi_cheques"}}
 
 {{#extension name="caisse"}}
 
 	{{:assign configured=false}}
-	{{#load type="method_map" limit=1}}{{:assign configured=true}}{{/load}}
+	{{#load type="method_month_map" limit=1}}{{:assign configured=true}}{{/load}}
 
 	{{if !$configured}}
 		<p class="block alert">

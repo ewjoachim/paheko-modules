@@ -1,6 +1,6 @@
 {{* -*- brindille -*- *}}
 
-{{#restrict block=true section="accounting" level="read"}}{{/restrict}}
+{{#restrict block=true section="users" level="read"}}{{/restrict}}
 
 {{:admin_header title="Remise de chèques du mois" current="module_suivi_cheques"}}
 
@@ -8,7 +8,7 @@
 
 	{{* Le module doit être configuré (mapping moyens de paiement -> mois) *}}
 	{{:assign configured=false}}
-	{{#load type="method_map" limit=1}}{{:assign configured=true}}{{/load}}
+	{{#load type="method_month_map" limit=1}}{{:assign configured=true}}{{/load}}
 
 	{{if !$configured}}
 		<p class="block alert">
@@ -68,7 +68,8 @@
 				{{:linkbutton href="to_record.html" label="Chèques à comptabiliser" shape="alert"}}
 			</p>
 
-			{{:include file="./_list.html" mode="month" month=$month q_like=null user_id=null show_month_col=false show_deposit_button=true}}
+			{{* show_deposit_button activé en phase 3 (page deposit.html + gel du lot). *}}
+			{{:include file="./_list.html" mode="month" month=$month q_like=null user_id=null show_month_col=false show_deposit_button=false}}
 		{{/if}}
 
 	{{/if}}
