@@ -1,14 +1,167 @@
 {{* -*- brindille -*- *}}
 
-{{* Vue trésorier : comptabiliser les chèques annulés (écriture crédit du compte
-    d'attente + débit des moyens de remplacement).
-    Visible dès accounting/read (on peut suivre ce qui reste à traiter) ;
-    seul le bouton de génération d'écriture est réservé à accounting/write. *}}
+{{* File « à comptabiliser » (CONCEPTION §9.4). La comptable poste en un clic, via
+    {{:api}}, les écritures que le module a préparées : annulations (§6.2) et dépôts
+    (§6.3). La page est visible dès comptabilité = lecture (Ben suit ce qui reste) ;
+    seuls les boutons d'écriture sont réservés à comptabilité = écriture.
+
+    Robustesse (§8) : « à comptabiliser » = pas d'id d'écriture stocké, OU id stocké
+    absent de acc_transactions (la comptable a supprimé l'écriture). On ne relit
+    JAMAIS un libellé/une référence — uniquement l'existence de NOTRE id. *}}
 {{#restrict block=true section="accounting" level="read"}}{{/restrict}}
 
 {{:assign waiting_account=$module.config.waiting_account|or:"5112"}}
+{{:assign receivable_account=$module.config.receivable_account|or:"411"}}
+{{:assign bank_account=$module.config.bank_account|or:"512"}}
+{{:assign today=null}}
+{{#select date('now', 'localtime') AS d}}{{:assign today=$d}}{{/select}}
 
+{{*=================================================================================
+    POST — comptabiliser un élément via :api (gardé comptabilité = écriture).
+    L'appel :api s'exécute au niveau « write » indépendamment de l'utilisateur : le
+    {{#restrict accounting write}} est LA garantie que seule la comptable l'exécute.
+==================================================================================*}}
+{{#form on="record"}}
+{{#restrict section="accounting" level="write"}}
+	{{:assign kind=$_POST.rec_kind|trim}}
+	{{:assign rid=$_POST.rec_id|trim}}
+
+	{{if $kind === 'deposit'}}
+		{{* ---- Écriture de dépôt (§6.3) : 1 débit banque + n crédits attente ---- *}}
+		{{:assign b_total=0 b_lines=null b_account=null b_done=null}}
+		{{#load type="deposit_batch" key="batch-%s"|args:$rid}}
+			{{:assign b_total=$total b_lines=$lines b_account=$account b_done=$deposit_txn_id}}
+		{{/load}}
+		{{if $b_done}}{{#select 1 AS x FROM acc_transactions WHERE id = :t LIMIT 1; :t=$b_done}}{{:error message="Ce dépôt est déjà comptabilisé."}}{{/select}}{{/if}}
+		{{if !$b_total}}{{:error message="Bordereau introuvable ou vide."}}{{/if}}
+
+		{{:assign lines=null}}
+		{{:assign var="lines[0][account]" value=$bank_account}}
+		{{:assign var="lines[0][debit]" value=$b_total|money}}
+		{{:assign var="lines[0][label]" value="Remise de chèques n°%s"|args:$rid}}
+		{{:assign li=1}}
+		{{#foreach from=$b_lines item="l"}}
+			{{:assign var="lines[%d][account]"|args:$li value=$b_account|or:$waiting_account}}
+			{{:assign var="lines[%d][credit]"|args:$li value=$l.amount|money}}
+			{{:assign var="lines[%d][reference]"|args:$li value=$l.cheque_ref}}
+			{{:assign var="lines[%d][label]"|args:$li value="Chèque n°%s"|args:$l.cheque_ref}}
+			{{:assign li="%d+1"|math:$li}}
+		{{/foreach}}
+
+		{{:assign created=null}}
+		{{:api method="POST" path="accounting/transaction" access="write"
+			id_year="current" type="advanced" date=$today
+			label="Remise de chèques n°%s"|args:$rid
+			reference="DEPOT-%s"|args:$rid
+			lines=$lines assign="created"}}
+		{{if $created}}{{:save type="deposit_batch" key="batch-%s"|args:$rid deposit_txn_id=$created.id}}{{/if}}
+		{{:redirect to="to_record.html?done=1"}}
+
+	{{else}}
+		{{* ---- Écriture d'annulation (§6.2) : crédit attente + remplacements + créance ---- *}}
+		{{:assign amount=0 cheque_number=null reason=null replacements=null uid=null already=null}}
+		{{:assign child_pid=null store_key=null store_type=null}}
+
+		{{if $kind === 'annul_pay'}}
+			{{:assign pid=$rid|intval}}
+			{{#select p.reference AS r, p.amount AS a, t.user_id AS u
+				FROM plugin_pos_tabs_payments p INNER JOIN plugin_pos_tabs t ON t.id = p.tab
+				WHERE p.id = :pid LIMIT 1; :pid=$pid}}
+				{{:assign cheque_number=$r amount=$a uid=$u}}
+			{{/select}}
+			{{#load type="cheque" key="pay-%d"|args:$pid}}
+				{{:assign reason=$reason replacements=$replacements already=$annulation_txn_id}}
+			{{/load}}
+			{{:assign child_pid=$pid store_key="pay-%d"|args:$pid store_type="cheque"}}
+		{{elseif $kind === 'annul_rempl'}}
+			{{:assign origin=null}}
+			{{#load type="cheque_rempl" key=$rid}}
+				{{:assign amount=$amount cheque_number=$cheque_number reason=$reason replacements=$replacements already=$annulation_txn_id origin=$origin_payment_id}}
+			{{/load}}
+			{{#select t.user_id AS u FROM plugin_pos_tabs_payments p INNER JOIN plugin_pos_tabs t ON t.id = p.tab
+				WHERE p.id = :pid LIMIT 1; :pid=$origin}}{{:assign uid=$u}}{{/select}}
+			{{:assign store_key=$rid store_type="cheque_rempl"}}
+		{{else}}
+			{{:error message="Type d'élément inconnu."}}
+		{{/if}}
+
+		{{if $already}}{{#select 1 AS x FROM acc_transactions WHERE id = :t LIMIT 1; :t=$already}}{{:error message="Cette annulation est déjà comptabilisée."}}{{/select}}{{/if}}
+		{{if !$amount}}{{:error message="Chèque introuvable ou montant nul."}}{{/if}}
+
+		{{* crédit du compte d'attente : le chèque quitte l'attente *}}
+		{{:assign lines=null}}
+		{{:assign var="lines[0][account]" value=$waiting_account}}
+		{{:assign var="lines[0][credit]" value=$amount|money}}
+		{{:assign var="lines[0][reference]" value=$cheque_number}}
+		{{:assign var="lines[0][label]" value="Chèque annulé n°%s"|args:$cheque_number}}
+		{{:assign li=1}}
+		{{:assign covered=0}}
+
+		{{* remplacements non-chèque : débit de leur compte *}}
+		{{#foreach from=$replacements item="rep"}}
+			{{if $rep.amount > 0 && $rep.account}}
+				{{:assign var="lines[%d][account]"|args:$li value=$rep.account}}
+				{{:assign var="lines[%d][debit]"|args:$li value=$rep.amount|money}}
+				{{:assign var="lines[%d][label]"|args:$li value="Remplacement chèque n°%s"|args:$cheque_number}}
+				{{:assign covered="%d+%d"|math:$covered:$rep.amount}}
+				{{:assign li="%d+1"|math:$li}}
+			{{/if}}
+		{{/foreach}}
+
+		{{* remplacements PAR chèque (caisse uniquement) : débit attente, réf = n° du nouveau chèque *}}
+		{{if $child_pid}}
+			{{#select json_extract(document, '$.cheque_number') AS n, CAST(json_extract(document, '$.amount') AS INT) AS a
+				FROM module_data_suivi_cheques
+				WHERE json_extract(document, '$.type') = 'cheque_rempl'
+					AND CAST(json_extract(document, '$.origin_payment_id') AS INT) = :pid
+					AND COALESCE(CAST(json_extract(document, '$.cancelled') AS INT), 0) = 0
+				ORDER BY n; :pid=$child_pid}}
+				{{:assign var="lines[%d][account]"|args:$li value=$waiting_account}}
+				{{:assign var="lines[%d][debit]"|args:$li value=$a|money}}
+				{{:assign var="lines[%d][reference]"|args:$li value=$n}}
+				{{:assign var="lines[%d][label]"|args:$li value="Chèque de remplacement n°%s"|args:$n}}
+				{{:assign covered="%d+%d"|math:$covered:$a}}
+				{{:assign li="%d+1"|math:$li}}
+			{{/select}}
+		{{/if}}
+
+		{{if $covered > $amount}}{{:error message="Les remplacements dépassent le montant du chèque annulé."}}{{/if}}
+
+		{{* reliquat non couvert -> créance du membre (411) *}}
+		{{:assign remainder="%d-%d"|math:$amount:$covered}}
+		{{if $remainder > 0}}
+			{{:assign var="lines[%d][account]"|args:$li value=$receivable_account}}
+			{{:assign var="lines[%d][debit]"|args:$li value=$remainder|money}}
+			{{:assign var="lines[%d][label]"|args:$li value="Créance — chèque annulé n°%s"|args:$cheque_number}}
+			{{:assign li="%d+1"|math:$li}}
+		{{/if}}
+
+		{{:assign users=null}}
+		{{if $uid}}{{:assign var="users[0]" value=$uid|intval}}{{/if}}
+
+		{{:assign created=null}}
+		{{:api method="POST" path="accounting/transaction" access="write"
+			id_year="current" type="advanced" date=$today
+			label="Annulation chèque n°%s"|args:$cheque_number
+			reference="ANNUL-%s"|args:$rid
+			lines=$lines linked_users=$users assign="created"}}
+		{{if $created}}{{:save type=$store_type key=$store_key annulation_txn_id=$created.id}}{{/if}}
+		{{:redirect to="to_record.html?done=1"}}
+	{{/if}}
+
+{{else}}
+	{{:error message="Vous n'avez pas le droit de comptabiliser (comptabilité = écriture requis)."}}
+{{/restrict}}
+{{/form}}
+
+{{*=================================================================================
+    Rendu de la file
+==================================================================================*}}
 {{:admin_header title="Chèques à comptabiliser" current="module_suivi_cheques"}}
+
+{{:form_errors}}
+
+{{if $_GET.done}}<p class="block confirm">Écriture comptable créée.</p>{{/if}}
 
 {{#extension name="caisse"}}
 
@@ -16,228 +169,107 @@
 		{{:linkbutton href="index.html" label="Retour à la remise du mois" shape="left"}}
 	</p>
 	<p class="help">
-		Chèques annulés dont l'écriture n'a pas encore été passée. Le bouton ouvre une écriture
-		<strong>pré-remplie</strong> (crédit {{$waiting_account}} + débit des moyens de remplacement) — à compléter/équilibrer puis valider.
+		Un clic crée l'écriture <strong>équilibrée</strong> correspondante. Elle reste
+		modifiable côté comptabilité (un lien vers l'écriture est affiché après création).
 	</p>
 
+	<h2 class="ruler">Annulations à comptabiliser</h2>
 	<table class="list">
 		<thead>
-			<tr>
-				<th>N° de chèque</th>
-				<th>Membre</th>
-				<th class="money">Montant</th>
-				<th>Motif</th>
-				<th class="actions"></th>
-			</tr>
+			<tr><th>N° de chèque</th><th>Membre</th><th class="money">Montant</th><th>Motif</th><th class="actions"></th></tr>
 		</thead>
 		<tbody>
 			{{#select
-				p.id AS payment_id,
-				p.reference AS cheque_number,
-				p.amount AS amount,
-				t.user_id AS user_id
-				FROM plugin_pos_tabs_payments p
-				INNER JOIN plugin_pos_tabs t ON t.id = p.tab
-				INNER JOIN module_data_suivi_cheques mm
-					ON json_extract(mm.document, '$.type') = 'method_map'
-					AND CAST(json_extract(mm.document, '$.method_id') AS INT) = p.method
-				INNER JOIN module_data_suivi_cheques ov
-					ON json_extract(ov.document, '$.type') = 'cheque'
-					AND CAST(json_extract(ov.document, '$.payment_id') AS INT) = p.id
-					AND COALESCE(CAST(json_extract(ov.document, '$.cancelled') AS INT), 0) = 1
-				WHERE NOT EXISTS (SELECT 1 FROM acc_transactions atx WHERE atx.reference = 'IMP-' || p.id)
-				ORDER BY p.reference
+				*
+				FROM (
+					SELECT 'annul_pay' AS kind, CAST(p.id AS TEXT) AS rid,
+						p.reference AS number, p.amount AS amount, t.user_id AS uid,
+						json_extract(ov.document, '$.reason') AS reason
+					FROM plugin_pos_tabs_payments p
+					INNER JOIN plugin_pos_tabs t ON t.id = p.tab
+					INNER JOIN module_data_suivi_cheques ov
+						ON json_extract(ov.document, '$.type') = 'cheque'
+						AND CAST(json_extract(ov.document, '$.payment_id') AS INT) = p.id
+						AND COALESCE(CAST(json_extract(ov.document, '$.cancelled') AS INT), 0) = 1
+					WHERE json_extract(ov.document, '$.annulation_txn_id') IS NULL
+						OR NOT EXISTS (SELECT 1 FROM acc_transactions a WHERE a.id = CAST(json_extract(ov.document, '$.annulation_txn_id') AS INT))
+					UNION ALL
+					SELECT 'annul_rempl' AS kind, r.key AS rid,
+						json_extract(r.document, '$.cheque_number') AS number,
+						CAST(json_extract(r.document, '$.amount') AS INT) AS amount, ot.user_id AS uid,
+						json_extract(r.document, '$.reason') AS reason
+					FROM module_data_suivi_cheques r
+					LEFT JOIN plugin_pos_tabs_payments op ON op.id = CAST(json_extract(r.document, '$.origin_payment_id') AS INT)
+					LEFT JOIN plugin_pos_tabs ot ON ot.id = op.tab
+					WHERE json_extract(r.document, '$.type') = 'cheque_rempl'
+						AND COALESCE(CAST(json_extract(r.document, '$.cancelled') AS INT), 0) = 1
+						AND (json_extract(r.document, '$.annulation_txn_id') IS NULL
+							OR NOT EXISTS (SELECT 1 FROM acc_transactions a WHERE a.id = CAST(json_extract(r.document, '$.annulation_txn_id') AS INT)))
+				)
+				ORDER BY number
 			}}
-				{{* Écriture pré-remplie : crédit 5112 (chèque annulé, tag IMP-) + débits de remplacement stockés *}}
-				{{:assign lbl="Chèque annulé n°%s"|args:$cheque_number|or:$payment_id}}
-				{{:assign lbl_enc=$lbl|urlencode}}
-				{{:assign uid=$user_id|intval}}
-				{{:assign url="/admin/acc/transactions/new.php?t=0&_dialog&u[]=%d&r=IMP-%d&l=%s&ll[0][a]=%s&ll[0][c0]=%d&ll[0][l]=%s"|args:$uid:$payment_id:$lbl_enc:$waiting_account:$amount:$lbl_enc}}
-				{{:assign i=1}}
-				{{:assign reason=null}}
-				{{#load type="cheque" key="pay-%d"|args:$payment_id}}
-					{{:assign reason=$reason}}
-					{{#foreach from=$replacements item="rep"}}
-						{{:assign frag="&ll[%d][a]=%s&ll[%d][d0]=%d&ll[%d][l]=%s"|args:$i:$rep.account:$i:$rep.amount:$i:$lbl_enc}}
-						{{:assign url="%s%s"|args:$url:$frag}}
-						{{:assign i="%d+1"|math:$i}}
-					{{/foreach}}
-				{{/load}}
-					{{* Remplacements PAR CHÈQUE : débit du compte d'attente avec le n° du chèque
-					    de remplacement en référence de ligne (ll[i][r]) pour que sa ligne 5112 naisse traçable. *}}
-					{{#select
-						json_extract(document, '$.cheque_number') AS rc_num,
-						json_extract(document, '$.amount') AS rc_amt
-						FROM module_data_suivi_cheques
-						WHERE json_extract(document, '$.type') = 'cheque_rempl'
-							AND CAST(json_extract(document, '$.origin_payment_id') AS INT) = :pid
-							AND COALESCE(CAST(json_extract(document, '$.cancelled') AS INT), 0) = 0
-						ORDER BY rc_num;
-						:pid=$payment_id
-					}}
-						{{:assign rc_lbl="Remplacement chèque n°%s"|args:$rc_num}}
-						{{:assign rc_lbl_enc=$rc_lbl|urlencode}}
-						{{:assign rc_num_enc=$rc_num|urlencode}}
-						{{:assign frag="&ll[%d][a]=%s&ll[%d][d0]=%d&ll[%d][r]=%s&ll[%d][l]=%s"|args:$i:$waiting_account:$i:$rc_amt:$i:$rc_num_enc:$i:$rc_lbl_enc}}
-						{{:assign url="%s%s"|args:$url:$frag}}
-						{{:assign i="%d+1"|math:$i}}
-					{{/select}}
 				<tr>
-					<td>{{$cheque_number|escape|or:'—'}}</td>
-					<td>{{if $user_id}}{{#users id=$user_id}}{{:link href="!users/details.php?id=%d"|args:$user_id label=$_name}}{{/users}}{{else}}—{{/if}}</td>
+					<td>{{$number|escape|or:'—'}}</td>
+					<td>{{if $uid}}{{#users id=$uid}}{{:link href="!users/details.php?id=%d"|args:$uid label=$_name}}{{/users}}{{else}}—{{/if}}</td>
 					<td class="money">{{$amount|raw|money_currency}}</td>
 					<td>{{$reason|escape|or:'—'}}</td>
 					<td class="actions">
 						{{#restrict section="accounting" level="write"}}
-							{{:linkbutton shape="money" label="Générer l'écriture" target="_dialog" href=$url}}
+							<form method="post" action="" class="inline">
+								<input type="hidden" name="rec_kind" value="{{$kind|escape}}" />
+								<input type="hidden" name="rec_id" value="{{$rid|escape}}" />
+								{{:button type="submit" name="record" value="1" label="Comptabiliser" shape="money" class="main"}}
+							</form>
 						{{else}}
-							<em class="help">à passer par la compta</em>
+							<em class="help">réservé à la comptabilité</em>
 						{{/restrict}}
 					</td>
 				</tr>
 			{{else}}
-				<tr><td colspan="5">Rien à comptabiliser.</td></tr>
+				<tr><td colspan="5">Aucune annulation à comptabiliser.</td></tr>
 			{{/select}}
 		</tbody>
 	</table>
 
-	{{* --- Chèques de remplacement annulés à comptabiliser (cas chaîne) ---
-	    Crédit du compte d'attente pour le chèque de remplacement, tag IMP-<clé du remplacement>. *}}
-	<h2 class="ruler">Chèques de remplacement à comptabiliser</h2>
+	<h2 class="ruler">Remises à comptabiliser</h2>
 	<table class="list">
 		<thead>
-			<tr>
-				<th>N° de chèque</th>
-				<th>Membre</th>
-				<th class="money">Montant</th>
-				<th>Motif</th>
-				<th class="actions"></th>
-			</tr>
+			<tr><th>Bordereau</th><th>Date</th><th>Chèques</th><th class="money">Total</th><th class="actions"></th></tr>
 		</thead>
 		<tbody>
 			{{#select
-				md.key AS rkey,
-				json_extract(md.document, '$.cheque_number') AS rc_number,
-				CAST(json_extract(md.document, '$.amount') AS INT) AS rc_amount,
-				json_extract(md.document, '$.reason') AS reason,
-				ot.user_id AS user_id
+				json_extract(md.document, '$.ref') AS ref,
+				json_extract(md.document, '$.date') AS bdate,
+				json_array_length(json_extract(md.document, '$.lines')) AS n,
+				CAST(json_extract(md.document, '$.total') AS INT) AS total
 				FROM module_data_suivi_cheques md
-				LEFT JOIN plugin_pos_tabs_payments op ON op.id = CAST(json_extract(md.document, '$.origin_payment_id') AS INT)
-				LEFT JOIN plugin_pos_tabs ot ON ot.id = op.tab
-				WHERE json_extract(md.document, '$.type') = 'cheque_rempl'
-					AND COALESCE(CAST(json_extract(md.document, '$.cancelled') AS INT), 0) = 1
-					AND NOT EXISTS (SELECT 1 FROM acc_transactions atx WHERE atx.reference = 'IMP-' || md.key)
-				ORDER BY rc_number
+				WHERE json_extract(md.document, '$.type') = 'deposit_batch'
+					AND (json_extract(md.document, '$.deposit_txn_id') IS NULL
+						OR NOT EXISTS (SELECT 1 FROM acc_transactions a WHERE a.id = CAST(json_extract(md.document, '$.deposit_txn_id') AS INT)))
+				ORDER BY bdate
 			}}
-				{{:assign lbl="Chèque annulé n°%s"|args:$rc_number}}
-				{{:assign lbl_enc=$lbl|urlencode}}
-				{{:assign key_enc=$rkey|urlencode}}
-				{{:assign num_enc=$rc_number|urlencode}}
-				{{:assign uid=$user_id|intval}}
-				{{:assign url="/admin/acc/transactions/new.php?t=0&_dialog&u[]=%d&r=IMP-%s&l=%s&ll[0][a]=%s&ll[0][c0]=%d&ll[0][r]=%s&ll[0][l]=%s"|args:$uid:$key_enc:$lbl_enc:$waiting_account:$rc_amount:$num_enc:$lbl_enc}}
-				{{:assign i=1}}
-				{{#load type="cheque_rempl" key=$rkey}}
-					{{#foreach from=$replacements item="rep"}}
-						{{:assign frag="&ll[%d][a]=%s&ll[%d][d0]=%d&ll[%d][l]=%s"|args:$i:$rep.account:$i:$rep.amount:$i:$lbl_enc}}
-						{{:assign url="%s%s"|args:$url:$frag}}
-						{{:assign i="%d+1"|math:$i}}
-					{{/foreach}}
-				{{/load}}
 				<tr>
-					<td>{{$rc_number|escape|or:'—'}}</td>
-					<td>{{if $user_id}}{{#users id=$user_id}}{{:link href="!users/details.php?id=%d"|args:$user_id label=$_name}}{{/users}}{{else}}—{{/if}}</td>
-					<td class="money">{{$rc_amount|raw|money_currency}}</td>
-					<td>{{$reason|escape|or:'—'}}</td>
+					<td>{{:link href="deposit.html?batch=%s"|args:$ref label=$ref}}</td>
+					<td>{{$bdate|date_short}}</td>
+					<td>{{$n}}</td>
+					<td class="money">{{$total|raw|money_currency}}</td>
 					<td class="actions">
 						{{#restrict section="accounting" level="write"}}
-							{{:linkbutton shape="money" label="Générer l'écriture" target="_dialog" href=$url}}
+							<form method="post" action="" class="inline">
+								<input type="hidden" name="rec_kind" value="deposit" />
+								<input type="hidden" name="rec_id" value="{{$ref|escape}}" />
+								{{:button type="submit" name="record" value="1" label="Comptabiliser" shape="money" class="main"}}
+							</form>
 						{{else}}
-							<em class="help">à passer par la compta</em>
+							<em class="help">réservé à la comptabilité</em>
 						{{/restrict}}
 					</td>
 				</tr>
 			{{else}}
-				<tr><td colspan="5">Aucun chèque de remplacement à comptabiliser.</td></tr>
+				<tr><td colspan="5">Aucune remise à comptabiliser.</td></tr>
 			{{/select}}
 		</tbody>
 	</table>
-
-	{{* --- Ménage : chèques annulés déjà comptabilisés, mais encore listés dans l'outil de remise ---
-	    Leur ligne d'origine au débit du 5112 n'a jamais été marquée « déposée » (un module ne peut pas
-	    poser ce bit). On pré-coche ces lignes puis le trésorier clique « Marquer comme déposé » côté
-	    Paheko : aucun mouvement bancaire, juste la sortie de la liste de remise. *}}
-	{{:assign clean_count=0}}
-	{{:assign clean_inputs=""}}
-	{{:assign clean_account_id=null}}
-
-	<h2 class="ruler">Chèques annulés encore dans la remise</h2>
-
-	<table class="list">
-		<thead>
-			<tr>
-				<th>N° de chèque</th>
-				<th>Membre</th>
-				<th class="money">Montant</th>
-				<th>Motif</th>
-			</tr>
-		</thead>
-		<tbody>
-			{{#select
-				p.reference AS cheque_number,
-				p.amount AS amount,
-				t.user_id AS user_id,
-				json_extract(ov.document, '$.reason') AS reason,
-				dl.id AS deposit_line_id,
-				dl.id_account AS deposit_account_id
-				FROM plugin_pos_tabs_payments p
-				INNER JOIN plugin_pos_tabs t ON t.id = p.tab
-				INNER JOIN module_data_suivi_cheques mm
-					ON json_extract(mm.document, '$.type') = 'method_map'
-					AND CAST(json_extract(mm.document, '$.method_id') AS INT) = p.method
-				INNER JOIN module_data_suivi_cheques ov
-					ON json_extract(ov.document, '$.type') = 'cheque'
-					AND CAST(json_extract(ov.document, '$.payment_id') AS INT) = p.id
-					AND COALESCE(CAST(json_extract(ov.document, '$.cancelled') AS INT), 0) = 1
-				INNER JOIN acc_transactions dt ON dt.reference = 'POS-SESSION-' || t.session
-				INNER JOIN acc_transactions_lines dl
-					ON dl.id_transaction = dt.id AND dl.reference = p.reference AND dl.credit = 0
-					AND dl.id_account IN (SELECT id FROM acc_accounts WHERE code = :waiting)
-				WHERE EXISTS (SELECT 1 FROM acc_transactions atx WHERE atx.reference = 'IMP-' || p.id)
-					AND NOT (dl.status & 4)
-				ORDER BY p.reference;
-				:waiting=$waiting_account
-			}}
-				{{:assign clean_count="%d+1"|math:$clean_count}}
-				{{:assign clean_inputs="%s<input type='hidden' name='deposit[%d]' value='1' />"|args:$clean_inputs:$deposit_line_id}}
-				{{:assign clean_account_id=$deposit_account_id}}
-				<tr>
-					<td>{{$cheque_number|escape|or:'—'}}</td>
-					<td>{{if $user_id}}{{#users id=$user_id}}{{:link href="!users/details.php?id=%d"|args:$user_id label=$_name}}{{/users}}{{else}}—{{/if}}</td>
-					<td class="money">{{$amount|raw|money_currency}}</td>
-					<td>{{$reason|escape|or:'—'}}</td>
-				</tr>
-			{{else}}
-				<tr><td colspan="4">Rien à sortir de la remise.</td></tr>
-			{{/select}}
-		</tbody>
-	</table>
-
-	{{if $clean_count > 0}}
-		{{#restrict section="accounting" level="write"}}
-			<form method="post" action="{{$admin_url}}acc/accounts/deposit.php?id={{$clean_account_id}}">
-				{{$clean_inputs|raw}}
-				<p class="submit">
-					{{:button type="submit" label="Sortir de la remise (%d chèque(s))"|args:$clean_count shape="check" class="main"}}
-				</p>
-			</form>
-			<p class="block alert">
-				Sur la page qui s'ouvre, cliquez <strong>« Marquer comme déposé »</strong> —
-				surtout <strong>pas</strong> « Renseigner le dépôt » (qui créerait un mouvement bancaire).
-			</p>
-		{{else}}
-			<p class="help">Sortie de la remise à effectuer par la comptabilité.</p>
-		{{/restrict}}
-	{{/if}}
 
 {{else}}
 	<p class="block error">L'extension Caisse n'est pas active, ce module ne peut pas fonctionner.</p>

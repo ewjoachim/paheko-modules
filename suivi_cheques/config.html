@@ -24,9 +24,12 @@
 	{{#foreach from=$_POST.waiting_account key="code" item="lbl"}}{{:assign wa=$code}}{{/foreach}}
 	{{:assign ra=null}}
 	{{#foreach from=$_POST.receivable_account key="code" item="lbl"}}{{:assign ra=$code}}{{/foreach}}
+	{{:assign ba=null}}
+	{{#foreach from=$_POST.bank_account key="code" item="lbl"}}{{:assign ba=$code}}{{/foreach}}
 	{{:save key="config"
 		waiting_account=$wa|trim|or:"5112"
 		receivable_account=$ra|trim|or:"411"
+		bank_account=$ba|trim|or:"512"
 	}}
 	{{:redirect to="?ok=1"}}
 {{/form}}
@@ -54,6 +57,12 @@
 			{{#select label FROM acc_accounts WHERE code = :c ORDER BY id_chart DESC LIMIT 1; :c=$ra_cur}}{{:assign ra_label="%s — %s"|args:$ra_cur:$label}}{{/select}}
 			{{:assign ra_default=null}}
 			{{:assign var="ra_default[%s]"|args:$ra_cur value=$ra_label}}
+
+			{{:assign ba_cur=$module.config.bank_account|or:"512"}}
+			{{:assign ba_label=$ba_cur}}
+			{{#select label FROM acc_accounts WHERE code = :c ORDER BY id_chart DESC LIMIT 1; :c=$ba_cur}}{{:assign ba_label="%s — %s"|args:$ba_cur:$label}}{{/select}}
+			{{:assign ba_default=null}}
+			{{:assign var="ba_default[%s]"|args:$ba_cur value=$ba_label}}
 			<dl>
 				{{:input type="list" name="waiting_account" label="Compte d'attente des chèques"
 					target="!acc/charts/accounts/selector.php?key=code&types=3"
@@ -63,6 +72,10 @@
 					target="!acc/charts/accounts/selector.php?key=code"
 					default=$ra_default
 					help="Compte débité pour le montant non couvert d'une annulation (le membre nous doit). Par défaut 411."}}
+				{{:input type="list" name="bank_account" label="Compte bancaire (remises)"
+					target="!acc/charts/accounts/selector.php?key=code&types=1"
+					default=$ba_default
+					help="Compte banque débité par l'écriture de dépôt d'un bordereau. Par défaut 512."}}
 			</dl>
 		</fieldset>
 
