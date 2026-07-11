@@ -1,28 +1,33 @@
 {{* -*- brindille -*- *}}
 
-{{#restrict block=true section="accounting" level="admin"}}{{/restrict}}
+{{* Cette page est déjà gardée par la plateforme à config = admin (Module::template). *}}
 
 {{:assign month_names='{"1":"Janvier","2":"Février","3":"Mars","4":"Avril","5":"Mai","6":"Juin","7":"Juillet","8":"Août","9":"Septembre","10":"Octobre","11":"Novembre","12":"Décembre"}'|json_decode}}
 
 {{#form on="save"}}
 	{{* On reconstruit entièrement le mapping à chaque enregistrement *}}
-	{{:delete type="method_map"}}
+	{{:delete type="method_month_map"}}
 
 	{{#foreach from=$_POST.month key="mid" item="m"}}
 		{{if $m|intval >= 1 && $m|intval <= 12}}
-			{{:save type="method_map"
+			{{:save type="method_month_map"
 				key="method-%d"|args:$mid
-				validate_schema="./method_map.schema.json"
+				validate_schema="./method_month_map.schema.json"
 				method_id=$mid|intval
 				month=$m|intval
 			}}
 		{{/if}}
 	{{/foreach}}
 
-	{{* Le sélecteur de compte renvoie un tableau code => libellé ; on récupère le code. *}}
+	{{* Les sélecteurs de compte renvoient un tableau code => libellé ; on récupère le code. *}}
 	{{:assign wa=null}}
 	{{#foreach from=$_POST.waiting_account key="code" item="lbl"}}{{:assign wa=$code}}{{/foreach}}
-	{{:save key="config" waiting_account=$wa|trim|or:"5112"}}
+	{{:assign ra=null}}
+	{{#foreach from=$_POST.receivable_account key="code" item="lbl"}}{{:assign ra=$code}}{{/foreach}}
+	{{:save key="config"
+		waiting_account=$wa|trim|or:"5112"
+		receivable_account=$ra|trim|or:"411"
+	}}
 	{{:redirect to="?ok=1"}}
 {{/form}}
 
@@ -36,18 +41,28 @@
 
 	<form method="post" action="">
 		<fieldset>
-			<legend>Compte comptable</legend>
-			{{* Valeur courante mise en forme pour le sélecteur : tableau code => libellé. *}}
+			<legend>Comptes comptables</legend>
+			{{* Valeurs courantes mises en forme pour les sélecteurs : tableau code => libellé. *}}
 			{{:assign wa_cur=$module.config.waiting_account|or:"5112"}}
 			{{:assign wa_label=$wa_cur}}
 			{{#select label FROM acc_accounts WHERE code = :c ORDER BY id_chart DESC LIMIT 1; :c=$wa_cur}}{{:assign wa_label="%s — %s"|args:$wa_cur:$label}}{{/select}}
 			{{:assign wa_default=null}}
 			{{:assign var="wa_default[%s]"|args:$wa_cur value=$wa_label}}
+
+			{{:assign ra_cur=$module.config.receivable_account|or:"411"}}
+			{{:assign ra_label=$ra_cur}}
+			{{#select label FROM acc_accounts WHERE code = :c ORDER BY id_chart DESC LIMIT 1; :c=$ra_cur}}{{:assign ra_label="%s — %s"|args:$ra_cur:$label}}{{/select}}
+			{{:assign ra_default=null}}
+			{{:assign var="ra_default[%s]"|args:$ra_cur value=$ra_label}}
 			<dl>
 				{{:input type="list" name="waiting_account" label="Compte d'attente des chèques"
 					target="!acc/charts/accounts/selector.php?key=code&types=3"
 					default=$wa_default
-					help="Compte d'attente (type « attente ») crédité par l'écriture d'un chèque annulé. Par défaut 5112."}}
+					help="Compte d'attente (type « attente ») crédité par les écritures d'annulation et de dépôt. Par défaut 5112."}}
+				{{:input type="list" name="receivable_account" label="Compte de créance des membres"
+					target="!acc/charts/accounts/selector.php?key=code"
+					default=$ra_default
+					help="Compte débité pour le montant non couvert d'une annulation (le membre nous doit). Par défaut 411."}}
 			</dl>
 		</fieldset>
 
@@ -55,7 +70,7 @@
 			<legend>Moyens de paiement « chèque » et mois d'encaissement</legend>
 			<p class="help">
 				Pour chaque moyen de paiement de la caisse correspondant à un chèque, indiquez le mois d'encaissement associé.
-				Les autres moyens (espèces, CB…) sont laissés sur « — ».
+				L'année est déterminée par l'exercice comptable courant. Les autres moyens (espèces, CB…) sont laissés sur « — ».
 			</p>
 			<table class="list">
 				<thead>
@@ -64,7 +79,7 @@
 				<tbody>
 					{{#select id, name FROM plugin_pos_methods WHERE enabled = 1 ORDER BY name}}
 						{{:assign cur=0}}
-						{{#load type="method_map" where="$$.method_id = :mid" :mid=$id limit=1}}{{:assign cur=$month}}{{/load}}
+						{{#load type="method_month_map" where="$$.method_id = :mid" :mid=$id limit=1}}{{:assign cur=$month}}{{/load}}
 						<tr>
 							<td>{{$name|escape}}</td>
 							<td>
