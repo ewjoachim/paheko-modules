@@ -183,8 +183,9 @@
 				</td>
 				<td class="actions">
 					{{* Actions opérationnelles réservées à la gestion des membres.
-					    Un chèque déjà dans un lot est verrouillé (garde renforcée en phase 3). *}}
-					{{#restrict section="users" level="write"}}
+					    Un chèque déjà dans un lot est verrouillé (garde renforcée en phase 3).
+					    show_actions=false (snippet fiche membre) : liste en lecture seule. *}}
+					{{if $show_actions !== false}}{{#restrict section="users" level="write"}}
 						{{if $batch_id === null}}
 							{{if $source === 'caisse'}}
 								{{:linkbutton shape="edit" label="Modifier / annuler" href="edit.html?payment=%d"|args:$payment_id target="_dialog"}}
@@ -192,7 +193,7 @@
 								{{:linkbutton shape="edit" label="Modifier / annuler" href="edit_replacement.html?key=%s"|args:$repl_key target="_dialog"}}
 							{{/if}}
 						{{/if}}
-					{{/restrict}}
+					{{/restrict}}{{/if}}
 				</td>
 			</tr>
 		{{else}}

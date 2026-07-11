@@ -1,126 +1,45 @@
 {{* -*- brindille -*- *}}
 
+{{* Encart « Chèques » sur la fiche membre. Inclut le MÊME partial que le module
+    (_list.html) — aucune requête dupliquée (CONCEPTION §9.3). En lecture seule
+    (show_actions=false) : pour agir, un lien renvoie vers le module.
+
+    Visibilité : le rendu des snippets n'applique pas le restrict du module ; elle est
+    donc bornée par le droit d'accès à la fiche membre (membres = lecture), ce qui est
+    le bon public. Aucune garde supplémentaire posée ici. *}}
 {{#extension name="caisse"}}
-	{{:assign waiting_account=$module.config.waiting_account|or:"5112"}}
-	{{#select COUNT(*) AS n FROM module_data_suivi_cheques WHERE json_extract(document, '$.type') = 'method_map'}}
-		{{:assign configured=$n}}
-	{{/select}}
+	{{:assign configured=false}}
+	{{#load type="method_month_map" limit=1}}{{:assign configured=true}}{{/load}}
 
 	{{if $configured}}
-		{{#select
-			COUNT(*) AS cheques_count
-			FROM plugin_pos_tabs_payments p
-			INNER JOIN plugin_pos_tabs t ON t.id = p.tab
-			INNER JOIN module_data_suivi_cheques mm
-				ON json_extract(mm.document, '$.type') = 'method_map'
-				AND CAST(json_extract(mm.document, '$.method_id') AS INT) = p.method
-			WHERE t.user_id = :user_id;
-			:user_id=$user.id
+		{{* Ne montrer l'encart que si le membre a au moins un chèque (caisse ou remplacement). *}}
+		{{:assign nc=0}}
+		{{#select (
+				(SELECT COUNT(*) FROM plugin_pos_tabs_payments p
+					INNER JOIN plugin_pos_tabs t ON t.id = p.tab
+					INNER JOIN module_data_suivi_cheques mm
+						ON json_extract(mm.document, '$.type') = 'method_month_map'
+						AND CAST(json_extract(mm.document, '$.method_id') AS INT) = p.method
+					WHERE t.user_id = :uid)
+				+
+				(SELECT COUNT(*) FROM module_data_suivi_cheques r
+					LEFT JOIN plugin_pos_tabs_payments op ON op.id = CAST(json_extract(r.document, '$.origin_payment_id') AS INT)
+					LEFT JOIN plugin_pos_tabs ot ON ot.id = op.tab
+					WHERE json_extract(r.document, '$.type') = 'cheque_rempl' AND ot.user_id = :uid)
+			) AS n;
+			:uid=$user.id
 		}}
-			{{if $cheques_count > 0}}
-				<h2 class="ruler">Chèques</h2>
-
-				<table class="list">
-					<thead>
-						<tr>
-							<th>N° de chèque</th>
-							<th class="money">Montant</th>
-							<th>Reçu le</th>
-							<th>Mois prévu</th>
-							<th>État</th>
-							<th class="actions"></th>
-						</tr>
-					</thead>
-					<tbody>
-						{{#select
-							*
-							FROM (
-								-- Branche caisse (ancre POS-SESSION-<session>)
-								SELECT
-									p.id AS payment_id,
-									'caisse' AS source,
-									NULL AS repl_key,
-									p.reference AS cheque_number,
-									p.amount AS amount,
-									p.date AS received_date,
-									COALESCE(
-										json_extract(ov.document, '$.planned_month'),
-										printf('%04d-%02d',
-											CASE WHEN CAST(json_extract(mm.document, '$.month') AS INT) >= CAST(strftime('%m', p.date) AS INT)
-												THEN CAST(strftime('%Y', p.date) AS INT)
-												ELSE CAST(strftime('%Y', p.date) AS INT) + 1 END,
-											CAST(json_extract(mm.document, '$.month') AS INT))
-									) AS planned_month,
-									COALESCE(CAST(json_extract(ov.document, '$.cancelled') AS INT), 0) AS cancelled,
-									json_extract(ov.document, '$.reason') AS reason,
-									dl.id AS deposit_line_id,
-									(dl.status & 4) AS deposited
-								FROM plugin_pos_tabs_payments p
-								INNER JOIN plugin_pos_tabs t ON t.id = p.tab
-								INNER JOIN module_data_suivi_cheques mm
-									ON json_extract(mm.document, '$.type') = 'method_map'
-									AND CAST(json_extract(mm.document, '$.method_id') AS INT) = p.method
-								LEFT JOIN module_data_suivi_cheques ov
-									ON json_extract(ov.document, '$.type') = 'cheque'
-									AND CAST(json_extract(ov.document, '$.payment_id') AS INT) = p.id
-								LEFT JOIN acc_transactions dt ON dt.reference = 'POS-SESSION-' || t.session
-								LEFT JOIN acc_transactions_lines dl
-									ON dl.id_transaction = dt.id AND dl.reference = p.reference AND dl.credit = 0
-									AND dl.id_account IN (SELECT id FROM acc_accounts WHERE code = :waiting)
-								WHERE t.user_id = :user_id
-
-								UNION ALL
-
-								-- Branche remplacement (ancre IMP par paiement origine)
-								SELECT
-									NULL AS payment_id,
-									'rempl' AS source,
-									ov2.key AS repl_key,
-									json_extract(ov2.document, '$.cheque_number') AS cheque_number,
-									CAST(json_extract(ov2.document, '$.amount') AS INT) AS amount,
-									json_extract(ov2.document, '$.received_date') AS received_date,
-									json_extract(ov2.document, '$.planned_month') AS planned_month,
-									COALESCE(CAST(json_extract(ov2.document, '$.cancelled') AS INT), 0) AS cancelled,
-									json_extract(ov2.document, '$.reason') AS reason,
-									dl2.id AS deposit_line_id,
-									(dl2.status & 4) AS deposited
-								FROM module_data_suivi_cheques ov2
-								LEFT JOIN plugin_pos_tabs_payments op ON op.id = CAST(json_extract(ov2.document, '$.origin_payment_id') AS INT)
-								LEFT JOIN plugin_pos_tabs ot ON ot.id = op.tab
-								LEFT JOIN acc_transactions dt2 ON dt2.reference = 'IMP-' || CAST(json_extract(ov2.document, '$.origin_payment_id') AS INT)
-								LEFT JOIN acc_transactions_lines dl2
-									ON dl2.id_transaction = dt2.id AND dl2.reference = json_extract(ov2.document, '$.cheque_number') AND dl2.credit = 0
-									AND dl2.id_account IN (SELECT id FROM acc_accounts WHERE code = :waiting)
-								WHERE json_extract(ov2.document, '$.type') = 'cheque_rempl' AND ot.user_id = :user_id
-							)
-							ORDER BY planned_month DESC;
-							:user_id=$user.id
-							:waiting=$waiting_account
-						}}
-							<tr{{if $cancelled}} class="disabled"{{/if}}>
-								<td>{{$cheque_number|escape|or:'—'}}</td>
-								<td class="money">{{$amount|raw|money_currency}}</td>
-								<td>{{$received_date|date_short}}</td>
-								<td>{{$planned_month}}</td>
-								<td>
-									{{if $source === 'rempl'}}{{:tag label="Remplacement" color="darkcyan"}} {{/if}}
-									{{if $cancelled}}{{:tag label="Annulé" color="grey"}} {{$reason|escape}}
-									{{elseif $deposit_line_id === null}}<small class="help">pas encore en compta</small>
-									{{elseif $deposited}}{{:tag label="Déposé" color="darkgreen"}}
-									{{else}}{{:tag label="À déposer" color="darkorange"}}{{/if}}
-								</td>
-								<td class="actions">
-									{{if $source === 'caisse'}}
-										{{:linkbutton shape="edit" label="Modifier" href="%sedit.html?payment=%d"|args:$module.url:$payment_id target="_dialog"}}
-									{{else}}
-										{{:linkbutton shape="edit" label="Modifier" href="%sedit_replacement.html?key=%s"|args:$module.url:$repl_key target="_dialog"}}
-									{{/if}}
-								</td>
-							</tr>
-						{{/select}}
-					</tbody>
-				</table>
-			{{/if}}
+			{{:assign nc=$n}}
 		{{/select}}
+
+		{{if $nc > 0}}
+			<h2 class="ruler">Chèques</h2>
+			{{:include file="../_list.html"
+				mode="all" month="0000-00" q_like=null user_id=$user.id
+				show_month_col=true show_deposit_button=false show_actions=false}}
+			<p class="help">
+				{{:link href="%sindex.html"|args:$module.url label="Gérer ces chèques dans le suivi des chèques"}}
+			</p>
+		{{/if}}
 	{{/if}}
 {{/extension}}
