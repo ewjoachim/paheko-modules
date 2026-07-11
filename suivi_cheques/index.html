@@ -68,8 +68,7 @@
 				{{:linkbutton href="to_record.html" label="Chèques à comptabiliser" shape="alert"}}
 			</p>
 
-			{{* show_deposit_button activé en phase 3 (page deposit.html + gel du lot). *}}
-			{{:include file="./_list.html" mode="month" month=$month q_like=null user_id=null show_month_col=false show_deposit_button=false}}
+			{{:include file="./_list.html" mode="month" month=$month q_like=null user_id=null show_month_col=false show_deposit_button=true}}
 		{{/if}}
 
 	{{/if}}
